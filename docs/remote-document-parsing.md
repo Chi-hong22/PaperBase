@@ -98,7 +98,7 @@ Canonical 与 Registry 仍只由摄入流程写入。成功采用后的 `manifes
 2. 2026-10-27 有四个成功返回候选稿的真实 OXR Free API 场景：一份合成 PDF 以 `off` 采用，一份合成 PDF 以 `auto` 审计通过；同一公开 CC BY 论文先在旧 `off` 流程下进入待审，后又在缓存实现后重新解析并保留候选，仍因 `references_unparseable` 未采用。
 3. 最新公开候选按页抽查了双栏、公式、表格、插图和参考文献，发现跨页断词未合并及一条参考文献跨栏拆段。抽查不构成全文校对、准确率或质量通过；早先未缓存的公开候选与本次可抽查的缓存候选是两次独立调用，不能混为一谈。
 
-真实调用记录留在执行者本机被 Git 忽略的 `.scratch/remote-document-parsing/evidence/api-smoke/real-api-smoke.md`，克隆仓库不会包含该文件。本仓库跟踪的摘要与边界见[远程解析验证记录](validation/remote-document-parsing.md)。
+真实调用记录留在执行者本机被 Git 忽略的 `.scratch/remote-document-parsing/evidence/2026-10-27-remote-parsing-release/oxr-api-smoke/report.md`，克隆仓库不会包含该文件。本仓库跟踪的摘要与边界见[远程解析验证记录](validation/remote-document-parsing.md)。
 
 ## 文档合同与扩展边界
 
