@@ -649,6 +649,7 @@ def test_zotero_pdf_defaults_to_local_parser_and_honors_one_shot_override(
     finally:
         service.close()
 
+
 def test_zotero_pdf_uses_default_config_parser_when_key_is_omitted(monkeypatch, tmp_path):
     """配置未写 parser 键时保持默认 local，Zotero 路径不访问远程服务。"""
     service = _OxrService()
@@ -684,7 +685,6 @@ def test_zotero_pdf_uses_default_config_parser_when_key_is_omitted(monkeypatch, 
         )
     finally:
         service.close()
-
 
 
 def test_zotero_pdf_remote_failover_and_all_fail_never_fall_back_local(
@@ -781,6 +781,15 @@ def test_zotero_remote_candidate_reused_by_visual_audit_and_cleaned_after_adopti
         assert len(task_paths) == 1
         task = json.loads(task_paths[0].read_text(encoding="utf-8"))
         schema = task["worker_output"]["schema"]
+        cache_path = paths.paper_dir / ".remote-candidate.json"
+        assert cache_path.exists()
+
+        pending_result = _invoke_key(base_dir, item, "--no-graph")
+
+        assert pending_result.exit_code == 0, pending_result.output
+        assert load_manifest(paths.manifest_json).state == PaperState.BLOCKED
+        assert len(service.requests) == 1
+
         (task_paths[0].parent / "result.json").write_text(
             json.dumps(
                 {
@@ -796,8 +805,6 @@ def test_zotero_remote_candidate_reused_by_visual_audit_and_cleaned_after_adopti
             ),
             encoding="utf-8",
         )
-        cache_path = paths.paper_dir / ".remote-candidate.json"
-        assert cache_path.exists()
 
         second_result = _invoke_key(base_dir, item, "--no-graph")
 
@@ -813,4 +820,3 @@ def test_zotero_remote_candidate_reused_by_visual_audit_and_cleaned_after_adopti
         assert asset_path.exists()
     finally:
         service.close()
-
