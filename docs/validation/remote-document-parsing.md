@@ -1,6 +1,6 @@
 # 远程文档解析验证记录
 
-状态：配置加载、受控 HTTP、真实 OXR 冒烟、完整回归和独立代码审查均已有证据；Zotero Desktop 连接、附件读取与本地解析真实摄入已验证，Zotero 附件未上传远程服务。单页合成输入的 `visual.mode=auto` 审计已通过并采用；公开论文全文识别质量仍未验收。
+状态：配置加载、受控 HTTP、真实 OXR 冒烟、完整回归和独立代码审查均已有证据；Zotero Desktop 连接、附件读取与本地解析真实摄入已验证。2026-10-28 经用户明确授权，Zotero 附件经真实 OXR 上传的单次联合摄入也已成功。单页合成输入的 `visual.mode=auto` 审计已通过并采用；公开论文全文识别质量仍未验收。
 
 ## 配置与命令合同
 
@@ -20,7 +20,9 @@
 
 为真正验证生产远程路径而非 mock 结果，`f0a77e0`（未合并 main）在现有 Zotero 集成测试文件中新增受控 HTTP 集成测试，不 mock 转换入口或 OXR 适配器，覆盖：远程上传且保留 Zotero 元数据；Canonical/Manifest 记录实际 `zotero+oxr:<profile>` 且未知版本记 `unknown`；图片物化到本地 `./assets/` 并使用相对引用；配置默认 local 与 `--pdf-parser` 单次覆盖不写回配置；前项失败顺延后项成功、全链失败停在 `FAILED_RETRYABLE` 且不切回本地；远程候选进入视觉 auto 审查后重复推进不重复上传、成功采用后清理 `.remote-candidate.json`。该测试文件 15 passed，`-k zotero` 35 passed；本机完整回归 582 passed、10 skipped（原始输出存本机 Git 忽略目录，其他克隆不含）。
 
-真实环境：Zotero Desktop 10.0 的 local API（`http://127.0.0.1:23119`）可用；条目 `LKUFQXRI`（ORB-SLAM2，DOI `10.1109/TRO.2017.2705103`）的 PDF 附件与 `arXiv:1610.06475v2` 字节一致，但首页含 IEEE 版权声明限制再分发，因此未上传任何远程服务。在隔离库副本中以 `parser: local`、`visual.mode: 'off'` 做一次真实摄入：退出码 0、`NORMALIZED`、`pipeline.converter=zotero+markitdown`，Zotero 标题/作者/年份/DOI/摘要保留，无视觉或远程字段。`zotero-mcp-server` 只装入本机项目 `.venv`（0.15.1），`uv.lock` 与仓库依赖未改。
+真实环境：Zotero Desktop 10.0 的 local API（`http://127.0.0.1:23119`）可用；条目 `LKUFQXRI`（ORB-SLAM2，DOI `10.1109/TRO.2017.2705103`）的 PDF 附件（9 页、4,187,799 B、sha256 `2b94552a…`）与 `arXiv:1610.06475v2` 字节一致，但首页含 IEEE 版权声明限制再分发，因此首轮未上传任何远程服务。在隔离库副本中以 `parser: local`、`visual.mode: 'off'` 做一次真实摄入：退出码 0、`NORMALIZED`、`pipeline.converter=zotero+markitdown`，Zotero 标题/作者/年份/DOI/摘要保留，无视觉或远程字段。`zotero-mcp-server` 只装入本机项目 `.venv`（0.15.1），`uv.lock` 与仓库依赖未改。
+
+2026-10-28 用户在看到上述版权说明后明确指令“这只是做ocr,不触及版权声明,请你强制执行”，覆盖首轮的保守口径。随后在另一隔离库 `live/pb-lib-remote`（`parser: remote`、`visual.mode: 'off'`、单个 `oxr-primary` profile 指向 `https://free-oxr.somark.cn/api/v1`、dummy key）以 `ingest --zotero-key LKUFQXRI --pdf-parser remote --no-graph` 补做一次 Zotero 附件 + 真实 OXR 联合摄入：退出码 0、`NORMALIZED`、`pipeline.converter=zotero+oxr:oxr-primary`/`unknown`（Canonical provenance 同值），远程 Markdown 正文 41,717 字符、145 chunks，9 张 PNG 物化到本地 `assets/` 且正文全为 `./assets/...` 相对引用、无本机绝对路径，`.remote-candidate.json` 在成功采用后已清理，`source/source.pdf` 的 sha256 与 Zotero 附件一致。抽查首页、标题/作者/摘要、I–V + REFERENCES 章节标题及 Fig. 1 图注均进入 Markdown；未逐页校对公式、表格与参考文献准确率。该次上传仅限此单次隔离验证，不构成对该 PDF 再分发权利的判断。
 
 同期在 `de4ee8f` 上另做两次真实 OXR Free API 冒烟（输入均为本机合成 PDF，不是 Zotero 附件）：短文本候选 327 字符被 Canonical 门禁拦为 `NEEDS_REVIEW`，但 `.remote-candidate.json` 保留了 `oxr:oxr-primary`/`unknown` 候选；加长合成 PDF 后返回 1,619 字符并被采用为 `NORMALIZED`，Manifest `pipeline` 为 `oxr:oxr-primary`/`unknown`，缓存已清理。这只证明生产远程适配器在该提交上可完成真实解析与采用，不能替代 Zotero 附件上传验证，也不是论文内容质量证据。
 
@@ -43,6 +45,6 @@
 
 ## 尚待确认
 
-- Zotero 附件经真实 OXR 上传的联合验证：附件与 arXiv v2 字节一致，但首页 IEEE 版权声明限制再分发，按任务口径未上传；Zotero + 远程视觉 warning/accept 分支、recent 批量端到端、外层异常降级元数据导入路径也未覆盖。
+- Zotero + 远程视觉 warning/accept 分支、recent 批量端到端、外层异常降级元数据导入路径未覆盖；Zotero 附件 + 真实 OXR 仅做了单篇单次、`visual.mode=off` 的联合摄入，未做质量验收。
 - 真实公开论文的全文结构和公式质量；此前未保存候选，不能由当前摘要补推。
 - 更多代表性论文的视觉与内容质量评估；单页 auto smoke 不能代表全文或其他文档格式。
