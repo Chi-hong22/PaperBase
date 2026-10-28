@@ -16,17 +16,19 @@
 
 ## Zotero 接缝与真实摄入（2026-10-28）
 
-在 `de4ee8f` 基线运行 `pytest -q --no-cov --tb=short -k zotero` 得到 31 selected：1 failed、30 passed。失败根因是 `tests/integration/test_visual_zotero_ingest.py` 的 recent 转发 stub 未同步生产循环新增的 `pdf_parser` 关键字，`TypeError` 被生产循环的 `except Exception` 吞掉后 calls 为空、退出码仍为 0。最小修复只扩测试 stub 签名（本次验证分支提交 `2661966`，未合并 main），修复后 31 passed。
+在 `de4ee8f` 基线运行 `pytest -q --no-cov --tb=short -k zotero` 得到 31 selected：1 failed、30 passed。失败根因是 `tests/integration/test_visual_zotero_ingest.py` 的 recent 转发 stub 未同步生产循环新增的 `pdf_parser` 关键字，`TypeError` 被生产循环的 `except Exception` 吞掉后 calls 为空、退出码仍为 0。最小修复只扩测试 stub 签名（本次验证分支提交 `2661966`，未合并 main），修复后 31 passed。基线原始输出中的失败栈路径为 `D:\__PaperBase__\tests\...`：它来自 Syncthing 同步的旧 `__pycache__` 字节码路径，不是当前副本；为排除该污染，2026-10-28 在一个临时 detached worktree（`de4ee8f`、干净 `PYTHONPYCACHEPREFIX`、`PYTHONPATH` 指向 worktree 的 `src`）复跑同一命令，结果为 1 failed、30 passed，复跑输出见 `baseline-clean-pytest-zotero.txt`。
 
-为真正验证生产远程路径而非 mock 结果，`f0a77e0`（未合并 main）在现有 Zotero 集成测试文件中新增受控 HTTP 集成测试，不 mock 转换入口或 OXR 适配器，覆盖：远程上传且保留 Zotero 元数据；Canonical/Manifest 记录实际 `zotero+oxr:<profile>` 且未知版本记 `unknown`；图片物化到本地 `./assets/` 并使用相对引用；配置默认 local 与 `--pdf-parser` 单次覆盖不写回配置；前项失败顺延后项成功、全链失败停在 `FAILED_RETRYABLE` 且不切回本地；远程候选进入视觉 auto 审查后重复推进不重复上传、成功采用后清理 `.remote-candidate.json`。该测试文件 15 passed，`-k zotero` 35 passed；本机完整回归 582 passed、10 skipped（原始输出存本机 Git 忽略目录，其他克隆不含）。
+为真正验证生产远程路径而非 mock 结果，`f0a77e0`（未合并 main）在现有 Zotero 集成测试文件中新增受控 HTTP 集成测试，不 mock 转换入口或 OXR 适配器，覆盖：远程上传且保留 Zotero 元数据；Canonical/Manifest 记录实际 `zotero+oxr:<profile>` 且未知版本记 `unknown`；图片物化到本地 `./assets/` 并使用相对引用；配置默认 local 与 `--pdf-parser` 单次覆盖不写回配置；前项失败顺延后项成功、全链失败停在 `FAILED_RETRYABLE` 且不切回本地；远程候选进入视觉 auto 审查后重复推进不重复上传、成功采用后清理 `.remote-candidate.json`。该测试文件 15 passed，`-k zotero` 36 passed（输出 `zotero-review-36.txt`）；审查修正后本机完整回归 582 passed、10 skipped（输出 `full-regression-review.txt`，均存本机 Git 忽略目录，其他克隆不含）。
+
+2026-10-28 独立 Standards/Spec review 复核该分支 diff：未发现生产改动或越界，7 项验收点均由受控 HTTP 驱动生产 OXR 适配器覆盖；同时修正了本记录的测试计数（35→36）、测试⑤缺少的「待审期间重复推进仍 `BLOCKED` 且不重复上传」反证和测试文件空行，并同步本文与合同文档中「Zotero 未执行端到端」的过期表述。门禁失败路径的占位 converter 与 `_save_incomplete_local_pdf_manifest` 既有行为作为观察项保留，未改生产。
 
 真实环境：Zotero Desktop 10.0 的 local API（`http://127.0.0.1:23119`）可用；条目 `LKUFQXRI`（ORB-SLAM2，DOI `10.1109/TRO.2017.2705103`）的 PDF 附件（9 页、4,187,799 B、sha256 `2b94552a…`）与 `arXiv:1610.06475v2` 字节一致，但首页含 IEEE 版权声明限制再分发，因此首轮未上传任何远程服务。在隔离库副本中以 `parser: local`、`visual.mode: 'off'` 做一次真实摄入：退出码 0、`NORMALIZED`、`pipeline.converter=zotero+markitdown`，Zotero 标题/作者/年份/DOI/摘要保留，无视觉或远程字段。`zotero-mcp-server` 只装入本机项目 `.venv`（0.15.1），`uv.lock` 与仓库依赖未改。
 
 2026-10-28 用户在看到上述版权说明后明确指令“这只是做ocr,不触及版权声明,请你强制执行”，覆盖首轮的保守口径。随后在另一隔离库 `live/pb-lib-remote`（`parser: remote`、`visual.mode: 'off'`、单个 `oxr-primary` profile 指向 `https://free-oxr.somark.cn/api/v1`、dummy key）以 `ingest --zotero-key LKUFQXRI --pdf-parser remote --no-graph` 补做一次 Zotero 附件 + 真实 OXR 联合摄入：退出码 0、`NORMALIZED`、`pipeline.converter=zotero+oxr:oxr-primary`/`unknown`（Canonical provenance 同值），远程 Markdown 正文 41,717 字符、145 chunks，9 张 PNG 物化到本地 `assets/` 且正文全为 `./assets/...` 相对引用、无本机绝对路径，`.remote-candidate.json` 在成功采用后已清理，`source/source.pdf` 的 sha256 与 Zotero 附件一致。抽查首页、标题/作者/摘要、I–V + REFERENCES 章节标题及 Fig. 1 图注均进入 Markdown；未逐页校对公式、表格与参考文献准确率。该次上传仅限此单次隔离验证，不构成对该 PDF 再分发权利的判断。
 
-同期在 `de4ee8f` 上另做两次真实 OXR Free API 冒烟（输入均为本机合成 PDF，不是 Zotero 附件）：短文本候选 327 字符被 Canonical 门禁拦为 `NEEDS_REVIEW`，但 `.remote-candidate.json` 保留了 `oxr:oxr-primary`/`unknown` 候选；加长合成 PDF 后返回 1,619 字符并被采用为 `NORMALIZED`，Manifest `pipeline` 为 `oxr:oxr-primary`/`unknown`，缓存已清理。这只证明生产远程适配器在该提交上可完成真实解析与采用，不能替代 Zotero 附件上传验证，也不是论文内容质量证据。
+同期在 `de4ee8f` 上另做两次真实 OXR Free API 冒烟（输入均为本机合成 PDF，不是 Zotero 附件）：短文本候选 327 字符被 Canonical 门禁拦为 `NEEDS_REVIEW`，但 `.remote-candidate.json` 保留了 `oxr:oxr-primary`/`unknown` 候选；加长合成 PDF 后返回 1,619 字符并被采用为 `NORMALIZED`，Manifest `pipeline` 为 `oxr:oxr-primary`/`unknown`，缓存已清理。这只证明生产远程适配器在该提交上可完成真实解析与采用，不能替代 Zotero 附件上传验证，也不是论文内容质量证据。短文本门禁失败时 Manifest `pipeline` 仍记 `markitdown`/`0.0.1`：该占位来自既有的 `_save_incomplete_local_pdf_manifest`，不代表当次实际运行；按合同，未成功采用时旧 converter 字段不可作为当前解析方式依据，本分支未改该生产行为。
 
-以上真实运行证据在本机 Git 忽略的 `.scratch/remote-document-parsing/evidence/zotero-validation-20261028/`（`baseline-pytest-zotero.txt`、`zotero-after-new-tests.txt`、`full-regression-final.txt`、`live/report.md`、`oxr-real/ingest-output*.txt`、`tests/coverage-map.md` 等）。
+以上真实运行证据在本机 Git 忽略的 `.scratch/remote-document-parsing/evidence/zotero-validation-20261028/`（`baseline-pytest-zotero.txt`、`baseline-clean-pytest-zotero.txt`、`zotero-after-new-tests.txt`、`zotero-review-36.txt`、`full-regression-final.txt`、`full-regression-review.txt`、`live/report.md`、`oxr-real/ingest-output*.txt`、`tests/coverage-map.md` 等）。
 
 ## 真实 API 冒烟
 

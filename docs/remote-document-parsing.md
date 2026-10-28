@@ -16,7 +16,7 @@ uv run paperbase ingest --file paper.pdf --pdf-parser remote
 
 选择远程时，PaperBase 会把整份源 PDF 依次发送给所配置的服务端点，直到得到技术上可用的候选稿。鉴权、网络、服务和结果错误会按规则顺延；如果前项失败，后项也会收到同一份 PDF。远程解析不需要在运行 PaperBase 的电脑上部署 OXR GPU，但需要连接所选服务。自建 OXR 的硬件要求由其部署方式决定，见 [OXR 官方仓库](https://github.com/SoMarkAI/OXR)。
 
-本地 PDF 和 Zotero PDF 附件进入相同转换入口；Zotero 代码已接入该选择，但本次未执行 Zotero 端到端测试。在线抓取已经返回 Markdown 时沿用原流程，不会因 `--pdf-parser remote` 而上传另一个 PDF。
+本地 PDF 和 Zotero PDF 附件进入相同转换入口；Zotero 代码已接入该选择，其受控远程解析与真实摄入记录见[验证记录](validation/remote-document-parsing.md)。在线抓取已经返回 Markdown 时沿用原流程，不会因 `--pdf-parser remote` 而上传另一个 PDF。
 
 ## 配置
 
