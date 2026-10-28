@@ -1,14 +1,21 @@
 """Zotero PDF 视觉质量门接入的外部行为测试。"""
 
+import base64
+import json
+import threading
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock
 
+import pymupdf
 import pytest
 from click.testing import CliRunner
 
 import paperbase.cli.commands.ingest as ingest_command
 from paperbase.adapters.zotero_adapter import ZoteroItem
 from paperbase.cli.main import main
+from paperbase.config.loader import load_config
 from paperbase.core.identity import generate_storage_id, normalize_paper_id
 from paperbase.core.manifest import load_manifest
 from paperbase.core.paths import PaperPaths
@@ -61,9 +68,7 @@ def _write_visual_config(base_dir: Path) -> None:
     )
 
 
-def _install_pdf_adapter(monkeypatch, tmp_path: Path, item: ZoteroItem) -> Path:
-    source_pdf = tmp_path / f"{item.key}.pdf"
-    source_pdf.write_bytes(PDF_BYTES)
+def _install_pdf_file(monkeypatch, item: ZoteroItem, source_pdf: Path) -> Path:
     adapter = Mock()
     adapter.fetch_item.return_value = item
     adapter.get_pdf_path.return_value = str(source_pdf)
@@ -80,6 +85,12 @@ def _install_pdf_adapter(monkeypatch, tmp_path: Path, item: ZoteroItem) -> Path:
         },
     )
     return source_pdf
+
+
+def _install_pdf_adapter(monkeypatch, tmp_path: Path, item: ZoteroItem) -> Path:
+    source_pdf = tmp_path / f"{item.key}.pdf"
+    source_pdf.write_bytes(PDF_BYTES)
+    return _install_pdf_file(monkeypatch, item, source_pdf)
 
 
 def _invoke_key(base_dir: Path, item: ZoteroItem, *extra_args: str):
@@ -339,7 +350,7 @@ def test_zotero_recent_forwards_accept_flag_and_counts_incomplete_as_failure(mon
     second_item = _item("recent-two")
     adapter = Mock()
     adapter.list_recent.return_value = [first_item, second_item]
-    calls: list[tuple[str, bool, bool, bool]] = []
+    calls: list[tuple[str, bool, bool, bool, str | None, bool]] = []
 
     def incomplete_single(
         ctx,
@@ -351,7 +362,16 @@ def test_zotero_recent_forwards_accept_flag_and_counts_incomplete_as_failure(mon
         pdf_parser=None,
         re_review=False,
     ):
-        calls.append((item_key, no_graph, headless_graph, accept_visual_warnings))
+        calls.append(
+            (
+                item_key,
+                no_graph,
+                headless_graph,
+                accept_visual_warnings,
+                pdf_parser,
+                re_review,
+            )
+        )
         return "incomplete"
 
     monkeypatch.setattr(ingest_command, "_create_zotero_adapter", lambda ctx: adapter)
@@ -366,14 +386,431 @@ def test_zotero_recent_forwards_accept_flag_and_counts_incomplete_as_failure(mon
             "--zotero-recent",
             "2",
             "--accept-visual-warnings",
+            "--pdf-parser",
+            "remote",
             "--no-graph",
         ],
     )
 
     assert result.exit_code == 0, result.output
     assert calls == [
-        (first_item.key, True, False, True),
-        (second_item.key, True, False, True),
+        (first_item.key, True, False, True, "remote", False),
+        (second_item.key, True, False, True, "remote", False),
     ]
     assert "成功: 0 篇" in result.output
     assert "失败: 2 篇" in result.output
+
+
+PNG_BYTES = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000b49444154789c636000020000050001a5f645400000000049454e44ae426082"
+)
+
+
+def _write_conversion_config(
+    base_dir: Path,
+    *,
+    parser: str | None,
+    visual_mode: str,
+    providers: list[dict[str, object]],
+) -> Path:
+    config_path = base_dir / "config" / "paperbase.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["conversion:", "  pdf:"]
+    if parser is not None:
+        lines.append(f"    parser: {parser}")
+    lines += [
+        "    visual:",
+        f'      mode: "{visual_mode}"',
+        "      model: host-model",
+        "      chunk_pages: 2",
+        "      retry: 0",
+        "    remote:",
+        "      providers:",
+    ]
+    for provider in providers:
+        lines.extend(
+            [
+                f"        - name: {provider['name']}",
+                f"          provider: {provider['provider']}",
+                f"          base_url: {provider['base_url']}",
+                f"          api_key: {provider['api_key']}",
+                f"          timeout: {provider['timeout']}",
+            ]
+        )
+    config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return config_path
+
+
+def _provider(
+    base_url: str,
+    *,
+    name: str = "primary",
+    api_key: str = "zotero-remote-key",
+) -> dict[str, object]:
+    return {
+        "name": name,
+        "provider": "oxr",
+        "base_url": base_url,
+        "api_key": api_key,
+        "timeout": 5,
+    }
+
+
+def _local_conversion_markdown() -> str:
+    return "# Local Zotero conversion\n\nLocal body content.\n\n" + (
+        "Detailed full-text evidence. " * 24
+    )
+
+
+def _remote_response() -> dict[str, object]:
+    image_ref = f"data:image/png;base64,{base64.b64encode(PNG_BYTES).decode('ascii')}"
+    markdown = "# Remote Zotero paper\n\n" + ("Remote body content. " * 60)
+    markdown += f"\n\n![figure]({image_ref})"
+    return {
+        "code": 0,
+        "data": {
+            "result": {
+                "outputs": {
+                    "markdown": markdown,
+                    "json": {"pages": [{"page_num": 1, "blocks": []}]},
+                }
+            }
+        },
+    }
+
+
+class _OxrService:
+    def __init__(self) -> None:
+        self.requests: list[dict[str, object]] = []
+        self.response = _remote_response()
+        self.fail_prefixes: list[str] = []
+        self.all_fail = False
+
+        service = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                service.requests.append(
+                    {"path": self.path, "body": self.rfile.read(length)}
+                )
+                failing = service.all_fail or any(
+                    prefix in self.path for prefix in service.fail_prefixes
+                )
+                if failing:
+                    body = json.dumps(
+                        {"code": 500, "message": "fixture failure"}
+                    ).encode("utf-8")
+                    self.send_response(500)
+                else:
+                    body = json.dumps(service.response).encode("utf-8")
+                    self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, _format, *_args):
+                return
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+
+def _write_real_pdf(path: Path, text: str = "Synthetic Zotero source page") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = pymupdf.open()
+    try:
+        page = document.new_page(width=600, height=800)
+        page.insert_text((72, 100), text)
+        document.save(path)
+    finally:
+        document.close()
+
+
+def test_zotero_pdf_remote_parser_upload_and_zotero_metadata(monkeypatch, tmp_path):
+    """Zotero PDF 进入共享转换入口；远程成功仍以 Zotero 元数据生成 Canonical。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        item = _item("remote-primary")
+        _write_conversion_config(
+            base_dir,
+            parser="remote",
+            visual_mode="off",
+            providers=[_provider(service.base_url)],
+        )
+        _install_pdf_adapter(monkeypatch, tmp_path, item)
+        local_converter = Mock(
+            side_effect=AssertionError("remote parser must not call the local converter")
+        )
+        monkeypatch.setattr(
+            "paperbase.core.pdf_conversion.convert_pdf_to_markdown", local_converter
+        )
+
+        result = _invoke_key(base_dir, item, "--no-graph")
+
+        assert result.exit_code == 0, result.output
+        assert len(service.requests) == 1
+        request = service.requests[0]
+        assert request["path"] == "/v1/parse/sync"
+        assert PDF_BYTES in request["body"]
+        assert b"zotero-remote-key" in request["body"]
+        local_converter.assert_not_called()
+
+        paths = _paths(base_dir, item)
+        assert paths.source_pdf.read_bytes() == PDF_BYTES
+        manifest = load_manifest(paths.manifest_json)
+        canonical = paths.paper_md.read_text(encoding="utf-8")
+        frontmatter, _ = parse_frontmatter(canonical)
+        assert manifest.state == PaperState.NORMALIZED
+        assert manifest.pipeline.converter == "zotero+oxr:primary"
+        assert manifest.pipeline.converter_version == "unknown"
+        assert frontmatter["provenance"]["converter"] == {
+            "name": "zotero+oxr:primary",
+            "version": "unknown",
+        }
+        assert frontmatter["title"] == item.title
+        assert [author["name"] for author in frontmatter["authors"]] == item.authors
+        assert frontmatter["year"] == item.year
+        assert frontmatter["abstract"] == item.abstract
+        asset_path = next((paths.paper_dir / "assets").glob("oxr-*.png"))
+        assert f"./assets/{asset_path.name}" in canonical
+        assert pymupdf.Pixmap(str(asset_path)).width == 1
+    finally:
+        service.close()
+
+
+def test_zotero_pdf_defaults_to_local_parser_and_honors_one_shot_override(
+    monkeypatch, tmp_path
+):
+    """默认解析方式保持本机；单次 --pdf-parser 覆盖不写回配置文件。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        config_path = _write_conversion_config(
+            base_dir,
+            parser="local",
+            visual_mode="off",
+            providers=[_provider(service.base_url)],
+        )
+        local_calls: list[Path] = []
+
+        def local_converter(source_pdf):
+            local_calls.append(source_pdf)
+            return _local_conversion_markdown()
+
+        monkeypatch.setattr(
+            "paperbase.core.pdf_conversion.convert_pdf_to_markdown", local_converter
+        )
+
+        local_item = _item("default-local")
+        _install_pdf_adapter(monkeypatch, tmp_path, local_item)
+
+        local_result = _invoke_key(base_dir, local_item, "--no-graph")
+
+        assert local_result.exit_code == 0, local_result.output
+        assert local_calls == [_paths(base_dir, local_item).source_pdf]
+        assert service.requests == []
+        assert (
+            load_manifest(_paths(base_dir, local_item).manifest_json).state
+            == PaperState.NORMALIZED
+        )
+        assert load_config(config_path).conversion.pdf.parser == "local"
+
+        remote_item = replace(
+            _item("remote-override"), title="Zotero remote override title"
+        )
+        _install_pdf_adapter(monkeypatch, tmp_path, remote_item)
+
+        remote_result = _invoke_key(
+            base_dir,
+            remote_item,
+            "--pdf-parser",
+            "remote",
+            "--no-graph",
+        )
+
+        assert remote_result.exit_code == 0, remote_result.output
+        assert len(service.requests) == 1
+        assert local_calls == [_paths(base_dir, local_item).source_pdf]
+        remote_manifest = load_manifest(_paths(base_dir, remote_item).manifest_json)
+        assert remote_manifest.state == PaperState.NORMALIZED
+        assert remote_manifest.pipeline.converter == "zotero+oxr:primary"
+        assert load_config(config_path).conversion.pdf.parser == "local"
+    finally:
+        service.close()
+
+def test_zotero_pdf_uses_default_config_parser_when_key_is_omitted(monkeypatch, tmp_path):
+    """配置未写 parser 键时保持默认 local，Zotero 路径不访问远程服务。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        config_path = _write_conversion_config(
+            base_dir,
+            parser=None,
+            visual_mode="off",
+            providers=[_provider(service.base_url)],
+        )
+        local_calls: list[Path] = []
+
+        def local_converter(source_pdf):
+            local_calls.append(source_pdf)
+            return _local_conversion_markdown()
+
+        monkeypatch.setattr(
+            "paperbase.core.pdf_conversion.convert_pdf_to_markdown", local_converter
+        )
+        item = _item("default-config-parser")
+        _install_pdf_adapter(monkeypatch, tmp_path, item)
+
+        result = _invoke_key(base_dir, item, "--no-graph")
+
+        assert result.exit_code == 0, result.output
+        assert service.requests == []
+        assert local_calls == [_paths(base_dir, item).source_pdf]
+        assert load_config(config_path).conversion.pdf.parser == "local"
+        assert (
+            load_manifest(_paths(base_dir, item).manifest_json).state
+            == PaperState.NORMALIZED
+        )
+    finally:
+        service.close()
+
+
+
+def test_zotero_pdf_remote_failover_and_all_fail_never_fall_back_local(
+    monkeypatch, tmp_path
+):
+    """前项失败顺延后项；全链失败停在可重试状态，不切回本地解析。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        service.fail_prefixes = ["/primary-bad"]
+        _write_conversion_config(
+            base_dir,
+            parser="remote",
+            visual_mode="off",
+            providers=[
+                _provider(service.base_url + "/primary-bad", name="primary"),
+                _provider(service.base_url + "/secondary-ok", name="secondary"),
+            ],
+        )
+        local_converter = Mock(
+            side_effect=AssertionError("remote failure must not fall back to local")
+        )
+        monkeypatch.setattr(
+            "paperbase.core.pdf_conversion.convert_pdf_to_markdown", local_converter
+        )
+
+        failover_item = replace(_item("failover"), title="Zotero failover title")
+        _install_pdf_adapter(monkeypatch, tmp_path, failover_item)
+
+        failover_result = _invoke_key(base_dir, failover_item, "--no-graph")
+
+        assert failover_result.exit_code == 0, failover_result.output
+        assert [request["path"] for request in service.requests] == [
+            "/v1/primary-bad/parse/sync",
+            "/v1/secondary-ok/parse/sync",
+        ]
+        failover_manifest = load_manifest(_paths(base_dir, failover_item).manifest_json)
+        assert failover_manifest.state == PaperState.NORMALIZED
+        assert failover_manifest.pipeline.converter == "zotero+oxr:secondary"
+        frontmatter, _ = parse_frontmatter(
+            _paths(base_dir, failover_item).paper_md.read_text(encoding="utf-8")
+        )
+        assert frontmatter["provenance"]["converter"] == {
+            "name": "zotero+oxr:secondary",
+            "version": "unknown",
+        }
+
+        service.all_fail = True
+        all_fail_item = replace(_item("all-fail"), title="Zotero all fail title")
+        _install_pdf_adapter(monkeypatch, tmp_path, all_fail_item)
+
+        all_fail_result = _invoke_key(base_dir, all_fail_item, "--no-graph")
+
+        assert all_fail_result.exit_code == 0, all_fail_result.output
+        assert "remote_transient_failure" in all_fail_result.output
+        assert len(service.requests) == 4
+        local_converter.assert_not_called()
+        all_fail_paths = _paths(base_dir, all_fail_item)
+        assert (
+            load_manifest(all_fail_paths.manifest_json).state
+            == PaperState.FAILED_RETRYABLE
+        )
+        assert not all_fail_paths.paper_md.exists()
+    finally:
+        service.close()
+
+
+def test_zotero_remote_candidate_reused_by_visual_audit_and_cleaned_after_adoption(
+    monkeypatch, tmp_path
+):
+    """远程候选进入现有视觉审查；重复推进不重复上传，采用后清理候选缓存。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        item = replace(_item("remote-auto"), title="Zotero remote auto title")
+        _write_conversion_config(
+            base_dir,
+            parser="remote",
+            visual_mode="auto",
+            providers=[_provider(service.base_url)],
+        )
+        source_pdf = tmp_path / f"{item.key}.pdf"
+        _write_real_pdf(source_pdf)
+        _install_pdf_file(monkeypatch, item, source_pdf)
+        paths = _paths(base_dir, item)
+
+        first_result = _invoke_key(base_dir, item, "--no-graph")
+
+        assert first_result.exit_code == 0, first_result.output
+        assert load_manifest(paths.manifest_json).state == PaperState.BLOCKED
+        task_paths = sorted(
+            (paths.paper_dir / ".visual-auto-audit").glob("*/task.json")
+        )
+        assert len(task_paths) == 1
+        task = json.loads(task_paths[0].read_text(encoding="utf-8"))
+        schema = task["worker_output"]["schema"]
+        (task_paths[0].parent / "result.json").write_text(
+            json.dumps(
+                {
+                    "kind": schema["kind"],
+                    "version": schema["version"],
+                    "source_pdf_sha256": schema["source_pdf_sha256"],
+                    "candidate_sha256": schema["candidate_sha256"],
+                    "decision": "pass",
+                    "layout": "single_column",
+                    "flagged_pages": [],
+                    "reasons": ["Single-column reading order verified."],
+                }
+            ),
+            encoding="utf-8",
+        )
+        cache_path = paths.paper_dir / ".remote-candidate.json"
+        assert cache_path.exists()
+
+        second_result = _invoke_key(base_dir, item, "--no-graph")
+
+        assert second_result.exit_code == 0, second_result.output
+        assert len(service.requests) == 1
+        adopted_manifest = load_manifest(paths.manifest_json)
+        assert adopted_manifest.state == PaperState.NORMALIZED
+        assert adopted_manifest.pipeline.converter == "zotero+oxr:primary"
+        assert not cache_path.exists()
+        canonical = paths.paper_md.read_text(encoding="utf-8")
+        asset_path = next((paths.paper_dir / "assets").glob("oxr-*.png"))
+        assert f"./assets/{asset_path.name}" in canonical
+        assert asset_path.exists()
+    finally:
+        service.close()
+
