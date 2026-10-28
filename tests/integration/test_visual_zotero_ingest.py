@@ -348,6 +348,8 @@ def test_zotero_recent_forwards_accept_flag_and_counts_incomplete_as_failure(mon
         headless_graph,
         *,
         accept_visual_warnings=False,
+        pdf_parser=None,
+        re_review=False,
     ):
         calls.append((item_key, no_graph, headless_graph, accept_visual_warnings))
         return "incomplete"
