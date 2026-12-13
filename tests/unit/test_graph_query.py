@@ -301,3 +301,33 @@ def test_source_file_maps_real_graphify_node_ids_and_loads_once(monkeypatch, tmp
     assert "doi:10.1000/two" in top.output
     assert "2026" in top.output
     assert load_calls == 2
+
+
+def test_node_storage_id_and_topic_ignore_ref_nodes_even_with_source_file(tmp_path):
+    ref_node = {
+        "id": "p_abc123456789_ref_1",
+        "source_file": "p_abc123456789.md",
+        "file_type": "paper",
+        "label": "Ref SLAM Paper",
+    }
+    local_node = {
+        "id": "library_papers_p_abc123456789_root",
+        "source_file": "p_abc123456789.md",
+        "file_type": "paper",
+        "label": "Local SLAM Paper",
+    }
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    (graph_dir / "graph.json").write_text(
+        json.dumps({"nodes": [ref_node, local_node], "links": []}),
+        encoding="utf-8",
+    )
+
+    assert node_storage_id(ref_node) is None
+    assert node_storage_id(local_node) == "p_abc123456789"
+    assert resolve_paper_graph_node_ids(load_graph(graph_dir), "p_abc123456789") == [
+        "library_papers_p_abc123456789_root"
+    ]
+    assert find_papers_by_topic(graph_dir, "SLAM", include_refs=False) == [
+        "library_papers_p_abc123456789_root"
+    ]

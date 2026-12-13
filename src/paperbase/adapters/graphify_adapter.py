@@ -264,11 +264,12 @@ def graph_source_files(graph_data: dict) -> set[str]:
 
 
 def graph_source_storage_ids(graph_data: dict) -> set[str]:
-    """Return Canonical Markdown storage IDs cited by nodes or edges."""
+    """Return Canonical Markdown storage IDs cited by graph records."""
     return {
         path.stem
-        for record in _graph_records(graph_data, "nodes", "edges", "links")
-        if (source := record.get("source_file"))
+        for record in _graph_records(graph_data, "nodes", "edges", "links", "hyperedges")
+        if not (isinstance(record.get("id"), str) and "_ref_" in record["id"])
+        and (source := record.get("source_file"))
         and (path := Path(str(source).strip().replace("\\", "/"))).suffix.lower() == ".md"
         and path.stem.startswith("p_")
     }
@@ -307,51 +308,41 @@ def _validate_canonical_graph_sources(graph_json: Path, papers_dir: Path) -> lis
 
     errors: list[str] = []
     papers_root = papers_dir.resolve()
-    buckets = (
-        graph_data.get("nodes", []),
-        graph_data.get("edges", []),
-        graph_data.get("links", []),
-        graph_data.get("hyperedges", []),
-    )
 
-    for records in buckets:
-        for record in records:
-            if not isinstance(record, dict):
-                continue
+    for record in _graph_records(graph_data, "nodes", "edges", "links", "hyperedges"):
+        source_location = str(record.get("source_location") or "").lower()
+        if source_location.startswith(("external_pdf:", "source_pdf:", "external_url:")):
+            errors.append(f"发现外部来源定位 {record.get('source_location')}")
 
-            source_location = str(record.get("source_location") or "").lower()
-            if source_location.startswith(("external_pdf:", "source_pdf:", "external_url:")):
-                errors.append(f"发现外部来源定位 {record.get('source_location')}")
+        extraction_source = record.get("extraction_source")
+        if extraction_source not in (None, "canonical_markdown"):
+            errors.append(f"发现非 Canonical 抽取来源 {extraction_source}")
 
-            extraction_source = record.get("extraction_source")
-            if extraction_source not in (None, "canonical_markdown"):
-                errors.append(f"发现非 Canonical 抽取来源 {extraction_source}")
+        raw_source = record.get("source_file")
+        if not raw_source:
+            continue
+        source_text = str(raw_source).strip()
+        if source_text.lower().startswith(("http://", "https://", "file:")):
+            errors.append(f"发现 URL/本地文件来源 {source_text}")
+            continue
 
-            raw_source = record.get("source_file")
-            if not raw_source:
-                continue
-            source_text = str(raw_source).strip()
-            if source_text.lower().startswith(("http://", "https://", "file:")):
-                errors.append(f"发现 URL/本地文件来源 {source_text}")
-                continue
+        source_path = Path(source_text)
+        if has_graph_source_path_prefix(source_text):
+            errors.append(f"source_file 含目录前缀 {source_text}")
+            continue
+        if source_path.suffix.lower() != ".md":
+            errors.append(f"发现非 Markdown 来源 {source_text}")
+            continue
 
-            source_path = Path(source_text)
-            if has_graph_source_path_prefix(source_text):
-                errors.append(f"source_file 含目录前缀 {source_text}")
-                continue
-            if source_path.suffix.lower() != ".md":
-                errors.append(f"发现非 Markdown 来源 {source_text}")
-                continue
-
-            candidate = papers_root / source_path
-            try:
-                resolved = candidate.resolve()
-                resolved.relative_to(papers_root)
-            except (OSError, ValueError):
-                errors.append(f"来源不在 Canonical 目录 {source_text}")
-                continue
-            if not resolved.is_file():
-                errors.append(f"Canonical Markdown 不存在 {source_text}")
+        candidate = papers_root / source_path
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(papers_root)
+        except (OSError, ValueError):
+            errors.append(f"来源不在 Canonical 目录 {source_text}")
+            continue
+        if not resolved.is_file():
+            errors.append(f"Canonical Markdown 不存在 {source_text}")
 
     return list(dict.fromkeys(errors))
 

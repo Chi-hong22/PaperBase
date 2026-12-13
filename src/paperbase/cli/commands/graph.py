@@ -18,6 +18,7 @@ from paperbase.core.manifest import load_manifest, save_manifest
 from paperbase.core.paths import PaperPaths
 from paperbase.core.registry import PaperRegistry
 from paperbase.schemas.manifest import GraphInfo, PaperState
+from paperbase.utils.hash import sha256_markdown_file
 from paperbase.utils.timestamp import now_iso8601
 
 
@@ -412,7 +413,12 @@ def _project_index_state(base_dir: Path, papers: list[dict]) -> int:
                 continue
 
             manifest = load_manifest(paths.manifest_json)
-            content_sha256 = manifest.canonical_md.sha256 if manifest.canonical_md else None
+            if paths.paper_md.is_file():
+                content_sha256 = sha256_markdown_file(paths.paper_md)
+                if manifest.canonical_md:
+                    manifest.canonical_md.sha256 = content_sha256
+            else:
+                content_sha256 = manifest.canonical_md.sha256 if manifest.canonical_md else None
             manifest.graph = GraphInfo(
                 indexed=True,
                 updated_at=now,

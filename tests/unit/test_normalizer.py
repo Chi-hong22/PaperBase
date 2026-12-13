@@ -50,3 +50,28 @@ This is not abstract.
     abstract = extract_abstract(text)
     assert "abstract content" in abstract.lower()
     assert "introduction" not in abstract.lower()
+
+
+def test_normalize_paper_hashes_lf_consistently():
+    """同一正文使用 LF 与 CRLF 换行时应得到相同的 canonical_content_sha256。"""
+    lf_md = "# Test Paper\n\n## Abstract\nSame content across platforms.\n"
+    crlf_md = lf_md.replace("\n", "\r\n")
+    metadata = {"title": "Test Paper", "authors": ["Ada Lovelace"], "year": 2025}
+
+    lf_result = normalize_paper(
+        candidate_md=lf_md,
+        metadata=metadata,
+        paper_id="doi:10.1234/lf",
+        storage_id="p_111111111111",
+    )
+    crlf_result = normalize_paper(
+        candidate_md=crlf_md,
+        metadata=metadata,
+        paper_id="doi:10.1234/lf",
+        storage_id="p_111111111111",
+    )
+
+    assert (
+        lf_result.provenance.canonical_content_sha256
+        == crlf_result.provenance.canonical_content_sha256
+    )

@@ -46,19 +46,19 @@ def load_graph(graph_dir: Path) -> Dict[str, Any]:
     return data
 
 
-_load_graph = load_graph
-
-
 def node_storage_id(node: Dict[str, Any]) -> str | None:
     """优先依据 source_file 提取本地论文 storage_id，无 source_file 时回退节点 ID 前缀。"""
+    node_id = node.get("id")
+    if isinstance(node_id, str) and "_ref_" in node_id:
+        return None
+
     source_file = node.get("source_file")
     if source_file:
         source_path = Path(str(source_file).strip().replace("\\", "/"))
         if source_path.suffix.lower() == ".md" and source_path.stem.startswith("p_") and "_ref_" not in source_path.stem:
             return source_path.stem
 
-    node_id = node.get("id")
-    if not isinstance(node_id, str) or not node_id or "_ref_" in node_id:
+    if not isinstance(node_id, str) or not node_id:
         return None
     match = _STORAGE_ID_PREFIX_RE.match(node_id)
     if match:
@@ -75,7 +75,7 @@ def resolve_paper_graph_node_ids(graph_data: Dict[str, Any], storage_id: str) ->
         if not isinstance(node, dict):
             continue
         node_id = node.get("id")
-        if not isinstance(node_id, str) or not node_id:
+        if not isinstance(node_id, str) or not node_id or "_ref_" in node_id:
             continue
         if node_storage_id(node) == storage_id or node_id == storage_id or node_id.startswith(storage_id + "_"):
             file_type = node.get("file_type")

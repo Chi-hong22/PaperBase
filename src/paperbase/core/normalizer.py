@@ -11,7 +11,7 @@ from paperbase.schemas.paper import (
     PaperSource,
     PaperProvenance,
 )
-from paperbase.utils.hash import sha256_string
+from paperbase.utils.hash import sha256_text_lf
 
 
 def extract_abstract(text: str) -> str:
@@ -83,7 +83,7 @@ def normalize_paper(
         ingested_at=now,
         converter={"name": source_provider, "version": "1.0.0"},
         normalizer={"name": "paperbase-normalizer", "version": "1.0.0"},
-        canonical_content_sha256=sha256_string(candidate_md)
+        canonical_content_sha256=sha256_text_lf(candidate_md)
     )
 
     # 构建 PaperMetadata

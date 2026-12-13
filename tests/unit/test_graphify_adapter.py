@@ -8,6 +8,7 @@ import paperbase.adapters.graphify_adapter as graphify_adapter
 from paperbase.adapters.graphify_adapter import (
     adopt_graphify_output,
     check_graphify_installed,
+    graph_source_storage_ids,
     run_graphify,
 )
 from paperbase.adapters.graphify_runtime import GraphifyRuntime
@@ -433,3 +434,22 @@ def test_adopt_rejects_prefixed_source_file_and_manifest_path_drift(tmp_path):
     manifest_result = adopt_graphify_output(library_dir, graph_dir)
     assert manifest_result["success"] is False
     assert "manifest.json" in manifest_result["error"]
+
+
+def test_graph_source_storage_ids_includes_hyperedges_and_skips_ref_nodes():
+    graph_data = {
+        "nodes": [
+            {"id": "p_111111111111_root", "source_file": "p_111111111111.md"},
+            {"id": "p_222222222222_ref_1", "source_file": "p_222222222222.md"},
+        ],
+        "edges": [],
+        "links": [],
+        "hyperedges": [
+            {"id": "he_1", "nodes": ["a", "b"], "source_file": "p_333333333333.md"}
+        ],
+    }
+
+    assert graph_source_storage_ids(graph_data) == {
+        "p_111111111111",
+        "p_333333333333",
+    }

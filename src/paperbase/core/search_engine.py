@@ -3,10 +3,11 @@
 基于 SQLite FTS5 实现全文检索功能
 """
 
-import sqlite3
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
-from typing import List, Dict
+from typing import Dict, List
 
 
 class SearchEngine:
@@ -281,3 +282,10 @@ class SearchEngine:
         if self.conn:
             self.conn.close()
             self.conn = None
+
+    @staticmethod
+    def list_indexed_paper_ids(index_path: Path) -> set[str]:
+        """列出 FTS5 索引中已包含的 paper_id 集合"""
+        with closing(sqlite3.connect(index_path, timeout=5.0)) as conn:
+            rows = conn.execute("SELECT DISTINCT paper_id FROM chunks_fts").fetchall()
+        return {row[0] for row in rows if row[0]}

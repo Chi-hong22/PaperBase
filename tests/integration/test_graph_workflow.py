@@ -18,6 +18,7 @@ from paperbase.core.paths import PaperPaths
 from paperbase.core.pdf_conversion import ReadyConversionOutcome
 from paperbase.core.registry import PaperRegistry
 from paperbase.schemas.manifest import PaperState
+from paperbase.utils.hash import sha256_markdown_file
 from paperbase.utils.markdown import generate_canonical_markdown, parse_frontmatter
 
 
@@ -209,7 +210,9 @@ def test_graph_workflow_end_to_end(monkeypatch, tmp_path):
     assert graphify_calls == [tmp_path / "library", tmp_path / "library"]
 
     refreshed_manifest = load_manifest(paths.manifest_json)
-    assert refreshed_manifest.graph.content_sha256_at_index == "changed-canonical-sha256"
+    expected_sha256 = sha256_markdown_file(paths.paper_md)
+    assert refreshed_manifest.canonical_md.sha256 == expected_sha256
+    assert refreshed_manifest.graph.content_sha256_at_index == expected_sha256
 
 
 def test_graph_adopt_projects_agent_output_without_running_headless(monkeypatch, tmp_path):
@@ -556,3 +559,54 @@ def test_graph_adopt_keeps_uncovered_paper_normalized(tmp_path):
     assert load_manifest(paths.manifest_json).state == PaperState.NORMALIZED
     with PaperRegistry(tmp_path / "registry" / "papers.db") as registry:
         assert registry.get_paper(paper["paper_id"])["state"] == PaperState.NORMALIZED.value
+
+
+def test_graph_adopt_syncs_edited_markdown_lf_hash_without_repeat_changes(tmp_path):
+    """手工修改磁盘 .md 后，graph adopt 应同步刷新哈希，避免 detect_changed_papers 死循环。"""
+    pdf_path = Path(__file__).parents[1] / "fixtures" / "sample_liu2025.pdf"
+    runner = CliRunner()
+    ingest_result = runner.invoke(
+        main,
+        ["--base-dir", str(tmp_path), "ingest", "--file", str(pdf_path), "--no-graph"],
+    )
+    assert ingest_result.exit_code == 0, ingest_result.output
+
+    with PaperRegistry(tmp_path / "registry" / "papers.db") as registry:
+        paper = registry.list_papers()[0]
+
+    paths = PaperPaths(storage_id=paper["storage_id"], base_dir=tmp_path)
+    original_text = paths.paper_md.read_text(encoding="utf-8")
+    edited_text = original_text.replace("\n", "\r\n") + "\r\n## Follow-up Note\r\nEdited on disk.\r\n"
+    paths.paper_md.write_bytes(edited_text.encode("utf-8"))
+    expected_sha256 = sha256_markdown_file(paths.paper_md)
+
+    graphify_out = tmp_path / "library" / "papers" / "graphify-out"
+    graphify_out.mkdir()
+    (graphify_out / "graph.json").write_text(
+        json.dumps(
+            {
+                "nodes": [
+                    {
+                        "id": f"{paper['storage_id']}_root",
+                        "source_file": f"{paper['storage_id']}.md",
+                        "source_location": "lines 1-4",
+                    }
+                ],
+                "links": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    adopt_result = runner.invoke(
+        main,
+        ["--base-dir", str(tmp_path), "graph", "adopt"],
+    )
+    assert adopt_result.exit_code == 0, adopt_result.output
+
+    refreshed_manifest = load_manifest(paths.manifest_json)
+    assert refreshed_manifest.state == PaperState.READY
+    assert refreshed_manifest.canonical_md is not None
+    assert refreshed_manifest.canonical_md.sha256 == expected_sha256
+    assert refreshed_manifest.graph.content_sha256_at_index == expected_sha256
+    assert detect_changed_papers(tmp_path / "library" / "papers") == []

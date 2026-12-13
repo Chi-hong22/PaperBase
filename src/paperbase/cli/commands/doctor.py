@@ -24,6 +24,7 @@ from paperbase.adapters.graphify_adapter import (
     read_graph_data,
 )
 from paperbase.adapters.graphify_runtime import GraphifyUnavailable, resolveGraphifyRuntime
+from paperbase.core.search_engine import SearchEngine
 from paperbase.schemas.manifest import PaperState
 from paperbase.utils.markdown import find_local_absolute_image_paths
 
@@ -186,16 +187,10 @@ def check_fts_index_coverage(base_dir: Path) -> Tuple[bool, str]:
     if not fts_path.is_file():
         return False, f"FTS index missing (expected {len(expected_paper_ids)} papers)"
 
-    conn = None
     try:
-        conn = sqlite3.connect(fts_path, timeout=5.0)
-        rows = conn.execute("SELECT DISTINCT paper_id FROM chunks_fts").fetchall()
-        indexed_ids = {row[0] for row in rows if row[0]}
+        indexed_ids = SearchEngine.list_indexed_paper_ids(fts_path)
     except sqlite3.Error as exc:
         return False, f"FTS index unreadable: {exc}"
-    finally:
-        if conn is not None:
-            conn.close()
 
     missing = expected_paper_ids - indexed_ids
     if missing:

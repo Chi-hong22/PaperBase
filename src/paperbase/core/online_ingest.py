@@ -206,7 +206,7 @@ def ingest_fetched_paper(base_dir: Path, fetched: FetchedPaper) -> OnlineIngestR
         metadata.model_dump(mode="json", exclude_none=True),
         canonical_body,
     )
-    persisted = persist_canonical_paper(
+    manifest = persist_canonical_paper(
         base_dir=base_dir,
         paths=paths,
         paper_id=paper_id,
@@ -224,5 +224,5 @@ def ingest_fetched_paper(base_dir: Path, fetched: FetchedPaper) -> OnlineIngestR
     return OnlineIngestResult(
         paper_id=paper_id,
         storage_id=storage_id,
-        manifest=persisted.manifest,
+        manifest=manifest,
     )

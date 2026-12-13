@@ -1,7 +1,7 @@
 """status 命令实现"""
 
-import sqlite3
 from pathlib import Path
+from sqlite3 import Error as SQLiteError
 
 import click
 from rich.console import Console
@@ -9,6 +9,7 @@ from rich.table import Table
 
 from paperbase.adapters.graphify_adapter import extract_graph_source_storage_ids
 from paperbase.core.registry import PaperRegistry
+from paperbase.core.search_engine import SearchEngine
 from paperbase.schemas.manifest import PaperState
 
 
@@ -16,16 +17,10 @@ def _get_fts_paper_ids(base_dir: Path) -> set[str] | None:
     fts_path = base_dir / "index" / "fts.db"
     if not fts_path.is_file():
         return None
-    conn = None
     try:
-        conn = sqlite3.connect(fts_path, timeout=5.0)
-        rows = conn.execute("SELECT DISTINCT paper_id FROM chunks_fts").fetchall()
-        return {row[0] for row in rows if row[0]}
-    except sqlite3.Error:
+        return SearchEngine.list_indexed_paper_ids(fts_path)
+    except SQLiteError:
         return None
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def _get_graph_covered_storage_ids(base_dir: Path) -> set[str] | None:

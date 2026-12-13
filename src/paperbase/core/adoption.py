@@ -1,6 +1,5 @@
 """Persist an adopted Canonical paper and its derived records."""
 
-from dataclasses import dataclass
 from pathlib import Path
 
 from paperbase.core.chunker import generate_chunks, write_chunks_jsonl
@@ -16,11 +15,6 @@ from paperbase.schemas.manifest import (
     SourcePDF,
 )
 from paperbase.utils.hash import normalize_lf, sha256_text_lf
-
-
-@dataclass(frozen=True)
-class PersistedPaperResult:
-    manifest: ManifestSchema
 
 
 def persist_canonical_paper(
@@ -40,7 +34,7 @@ def persist_canonical_paper(
     source_pdf: SourcePDF | None = None,
     source_artifacts: list[SourceArtifact] | None = None,
     state: PaperState = PaperState.NORMALIZED,
-) -> PersistedPaperResult:
+) -> ManifestSchema:
     paths.create_directories()
     normalized_md = normalize_lf(canonical_md)
     paths.paper_md.write_text(normalized_md, encoding="utf-8", newline="\n")
@@ -80,4 +74,4 @@ def persist_canonical_paper(
             doi=doi,
         )
 
-    return PersistedPaperResult(manifest=manifest)
+    return manifest

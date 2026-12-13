@@ -27,11 +27,11 @@ paperbase ingest paper.pdf
 
 宿主 Agent 接到交接后必须继续执行预检、Graphify semantic extraction 和 `adopt`，不能只停在文件检测。语义 Agent 只负责编排、合并和验收，不直接读取正文：semantic queue 有 2 篇及以上时，必须在同一轮调用至少 2 个 subagents 并行抽取；只有 1 篇时也必须交给 subagent。若宿主不支持 subagents，应报告阻塞，不得静默改用本地 LLM。
 
-所有 Agent 增量步骤必须把 `library/papers` 作为唯一扫描根：先切工作目录到本机 `library/papers`，再运行 `/graphify`；detect、semantic cache、`build_merge(root=...)` 与 `save_manifest(root=...)` 不得混用 PaperBase 仓库根；否则同一 Canonical 会产生两种 `source_file` 身份。代码级硬校验记录在 `.scratch/graphify-scan-root-consistency/issues/01-enforce-scan-root-consistency.md`，实现前按 [Graphify 故障排查](troubleshooting/graphify-issues.md#问题-5增量合并出现路径根告警或节点碰撞) 的规避流程执行。
+所有 Agent 增量步骤必须把 `library/papers` 作为唯一扫描根：先切工作目录到本机 `library/papers`，再运行 `/graphify`；detect、semantic cache、`build_merge(root=...)` 与 `save_manifest(root=...)` 不得混用 PaperBase 仓库根；否则同一 Canonical 会产生两种 `source_file` 身份。`paperbase graph adopt` 已在代码级拒绝含目录前缀的 `source_file` 与 `manifest.json` 混用路径键；历史问题排查见 [Graphify 故障排查](troubleshooting/graphify-issues.md#问题-5增量合并出现路径根告警或节点碰撞)。
 
 ### 跳过后续处理：--no-graph
 
-使用 `--no-graph` 跳过本次全文索引和图谱后续处理：
+使用 `--no-graph` 仅跳过本次图谱更新或交接，仍会刷新本地全文索引（`index/fts.db`）：
 
 ```bash
 paperbase ingest paper.pdf --no-graph
