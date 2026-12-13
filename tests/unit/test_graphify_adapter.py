@@ -1,16 +1,16 @@
 import json
-
-import pytest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 
+import pytest
+
 import paperbase.adapters.graphify_adapter as graphify_adapter
-from paperbase.adapters.graphify_runtime import GraphifyRuntime
 from paperbase.adapters.graphify_adapter import (
     adopt_graphify_output,
     check_graphify_installed,
     run_graphify,
 )
+from paperbase.adapters.graphify_runtime import GraphifyRuntime
 
 
 @pytest.fixture(autouse=True)
@@ -367,3 +367,69 @@ def test_adopt_rejects_noncanonical_graph_sources(
     assert result["success"] is False
     assert "Canonical Markdown" in result["error"]
     assert sentinel.read_text(encoding="utf-8") == '{"version": "old"}'
+
+
+def test_adopt_publishes_only_whitelist_and_keeps_source_cache(tmp_path):
+    library_dir = tmp_path / "library"
+    papers_dir = library_dir / "papers"
+    graphify_out = papers_dir / "graphify-out"
+    (graphify_out / "cache" / "semantic").mkdir(parents=True)
+    (graphify_out / "2026-07-28").mkdir(parents=True)
+    (papers_dir / "p_example.md").write_text("# Canonical", encoding="utf-8")
+    (graphify_out / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "n1", "source_file": "p_example.md"}], "links": []}),
+        encoding="utf-8",
+    )
+    (graphify_out / "GRAPH_REPORT.md").write_text("# Report", encoding="utf-8")
+    (graphify_out / "manifest.json").write_text(json.dumps({"p_example.md": 1.0}), encoding="utf-8")
+    (graphify_out / "cost.json").write_text(json.dumps({"total_cost": 0}), encoding="utf-8")
+    (graphify_out / ".graphify_python").write_text("C:/local/python.exe", encoding="utf-8")
+    (graphify_out / "cache" / "semantic" / "cached.json").write_text("{}", encoding="utf-8")
+    (graphify_out / "2026-07-28" / "graph.json").write_text("{}", encoding="utf-8")
+
+    graph_dir = tmp_path / "graph"
+    result = adopt_graphify_output(library_dir, graph_dir)
+
+    assert result["success"] is True
+    assert {p.name for p in graph_dir.iterdir()} == {
+        "graph.json",
+        "GRAPH_REPORT.md",
+        "manifest.json",
+        "cost.json",
+    }
+    assert (graphify_out / "cache" / "semantic" / "cached.json").is_file()
+    assert (graphify_out / "2026-07-28" / "graph.json").is_file()
+
+
+def test_adopt_rejects_prefixed_source_file_and_manifest_path_drift(tmp_path):
+    library_dir = tmp_path / "library"
+    papers_dir = library_dir / "papers"
+    graphify_out = papers_dir / "graphify-out"
+    graphify_out.mkdir(parents=True)
+    (papers_dir / "p_example.md").write_text("# Canonical", encoding="utf-8")
+    (graphify_out / "graph.json").write_text(
+        json.dumps(
+            {
+                "nodes": [{"id": "n1", "source_file": "library/papers/p_example.md"}],
+                "links": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    graph_dir = tmp_path / "graph"
+    result = adopt_graphify_output(library_dir, graph_dir)
+    assert result["success"] is False
+    assert "前缀" in result["error"]
+
+    (graphify_out / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "n1", "source_file": "p_example.md"}], "links": []}),
+        encoding="utf-8",
+    )
+    (graphify_out / "manifest.json").write_text(
+        json.dumps({"p_example.md": 1.0, "library/papers/p_example.md": 2.0}),
+        encoding="utf-8",
+    )
+    manifest_result = adopt_graphify_output(library_dir, graph_dir)
+    assert manifest_result["success"] is False
+    assert "manifest.json" in manifest_result["error"]

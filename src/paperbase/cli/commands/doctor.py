@@ -7,15 +7,25 @@ Checks system dependencies, configuration, and library health.
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import List, Tuple
 
 import click
 
-from paperbase.utils.markdown import find_local_absolute_image_paths
+from paperbase.adapters.graphify_adapter import (
+    graph_manifest_path_issues,
+    graph_source_files,
+    graph_source_storage_ids,
+    has_graph_source_path_prefix,
+    read_graph_data,
+)
 from paperbase.adapters.graphify_runtime import GraphifyUnavailable, resolveGraphifyRuntime
+from paperbase.schemas.manifest import PaperState
+from paperbase.utils.markdown import find_local_absolute_image_paths
 
 
 def check_python_version() -> Tuple[bool, str]:
@@ -102,30 +112,150 @@ def check_registry(base_dir: Path) -> Tuple[bool, str]:
 
 
 def check_library_consistency(base_dir: Path) -> Tuple[bool, str]:
-    """Check that Registry records and Canonical Markdown agree."""
+    """Check that Registry records, manifests, and Canonical Markdown agree."""
     papers_dir = base_dir / "library" / "papers"
     registry_path = base_dir / "registry" / "papers.db"
     if not papers_dir.exists() or not registry_path.exists():
         return True, "Consistency check skipped (library or registry unavailable)"
 
     canonical_ids = {path.stem for path in papers_dir.glob("p_*.md")}
+    missing_manifests = [
+        sid for sid in canonical_ids if not (papers_dir / sid / "manifest.json").is_file()
+    ]
     try:
         from paperbase.core.registry import PaperRegistry
 
         with PaperRegistry(registry_path) as registry:
-            registry_ids = {paper["storage_id"] for paper in registry.list_papers()}
+            rows = registry.list_papers()
     except Exception as e:
         return False, f"Consistency check failed: {e}"
 
+    registry_ids = {paper["storage_id"] for paper in rows}
+    sid_counts = Counter(paper["storage_id"] for paper in rows)
+    duplicate_storage_ids = [sid for sid, count in sid_counts.items() if count > 1]
+
     canonical_not_registered = canonical_ids - registry_ids
     registry_missing_canonical = registry_ids - canonical_ids
+
+    issues: list[str] = []
     if canonical_not_registered or registry_missing_canonical:
-        return False, (
+        issues.append(
             f"Canonical not registered: {len(canonical_not_registered)}; "
             f"Registry missing canonical: {len(registry_missing_canonical)}"
         )
+    if missing_manifests:
+        issues.append(f"Missing manifest: {len(missing_manifests)}")
+    if duplicate_storage_ids:
+        issues.append(f"Duplicate storage_id: {len(duplicate_storage_ids)}")
 
-    return True, "Registry and Canonical Markdown are consistent"
+    if issues:
+        return False, "; ".join(issues)
+
+    return True, "Registry and Canonical Markdown are consistent (manifests and storage IDs verified)"
+
+
+def check_fts_index_coverage(base_dir: Path) -> Tuple[bool, str]:
+    """Verify that index/fts.db covers every paper that has chunks.jsonl."""
+    papers_dir = base_dir / "library" / "papers"
+    if not papers_dir.is_dir():
+        return True, "FTS index check skipped (library unavailable)"
+
+    chunk_files = list(papers_dir.glob("*/chunks.jsonl"))
+    if not chunk_files:
+        return True, "FTS index check skipped (no chunks)"
+
+    expected_paper_ids: set[str] = set()
+    for chunks_file in chunk_files:
+        try:
+            with open(chunks_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    record = json.loads(line)
+                    paper_id = record.get("paper_id")
+                    if isinstance(paper_id, str) and paper_id:
+                        expected_paper_ids.add(paper_id)
+                    break
+        except (OSError, json.JSONDecodeError) as exc:
+            return False, f"Invalid chunks file ({chunks_file.parent.name}): {exc}"
+
+    if not expected_paper_ids:
+        return True, "FTS index check skipped (no chunks)"
+
+    fts_path = base_dir / "index" / "fts.db"
+    if not fts_path.is_file():
+        return False, f"FTS index missing (expected {len(expected_paper_ids)} papers)"
+
+    conn = None
+    try:
+        conn = sqlite3.connect(fts_path, timeout=5.0)
+        rows = conn.execute("SELECT DISTINCT paper_id FROM chunks_fts").fetchall()
+        indexed_ids = {row[0] for row in rows if row[0]}
+    except sqlite3.Error as exc:
+        return False, f"FTS index unreadable: {exc}"
+    finally:
+        if conn is not None:
+            conn.close()
+
+    missing = expected_paper_ids - indexed_ids
+    if missing:
+        return (
+            False,
+            f"FTS index missing {len(missing)}/{len(expected_paper_ids)} papers (run 'paperbase index')",
+        )
+    return True, f"FTS index covers {len(expected_paper_ids)}/{len(expected_paper_ids)} papers"
+
+
+def check_graph_coverage(base_dir: Path) -> Tuple[bool, str]:
+    """Check graph scan-root path hygiene and READY paper coverage in graph.json."""
+    graph_dir = base_dir / "graph"
+    graph_json = graph_dir / "graph.json"
+    registry_path = base_dir / "registry" / "papers.db"
+    if not graph_json.is_file() or not registry_path.is_file():
+        return True, "Graph coverage check skipped (graph or registry unavailable)"
+
+    issues: list[str] = []
+    try:
+        prefixed_keys, duplicate_stems = graph_manifest_path_issues(graph_dir / "manifest.json")
+        if prefixed_keys:
+            issues.append(
+                f"graph manifest prefixed keys: {len(prefixed_keys)} "
+                f"(duplicate stems: {len(duplicate_stems)})"
+            )
+    except (OSError, ValueError) as exc:
+        return False, f"Graph manifest check failed: {exc}"
+
+    try:
+        graph_data = read_graph_data(graph_json)
+    except (OSError, ValueError) as exc:
+        return False, f"Graph coverage check failed: {exc}"
+
+    prefixed_sources = [
+        source for source in graph_source_files(graph_data) if has_graph_source_path_prefix(source)
+    ]
+    if prefixed_sources:
+        issues.append(f"graph source_file prefixed entries: {len(prefixed_sources)}")
+
+    covered_sids = graph_source_storage_ids(graph_data)
+    try:
+        from paperbase.core.registry import PaperRegistry
+
+        with PaperRegistry(registry_path) as registry:
+            ready_papers = registry.list_papers(state=PaperState.READY)
+    except Exception as exc:
+        return False, f"Graph coverage check failed: {exc}"
+
+    uncovered_ready = [
+        paper["storage_id"] for paper in ready_papers if paper["storage_id"] not in covered_sids
+    ]
+    if uncovered_ready:
+        issues.append(
+            f"READY papers missing in graph.json: {len(uncovered_ready)}/{len(ready_papers)}"
+        )
+
+    if issues:
+        return False, "; ".join(issues)
+    return True, f"Graph paths clean; {len(ready_papers)} READY papers covered"
 
 
 def check_canonical_asset_paths(base_dir: Path) -> Tuple[bool, str]:
@@ -334,8 +464,10 @@ def main(base_dir: Path | None = None, graphify_options: dict | None = None):
         ("PaperBase Library", check_library(base_dir)),
         ("Registry Database", check_registry(base_dir)),
         ("Library Consistency", check_library_consistency(base_dir)),
+        ("FTS Index Coverage", check_fts_index_coverage(base_dir)),
         ("Canonical Asset Paths", check_canonical_asset_paths(base_dir)),
         ("Knowledge Graph", check_graph(base_dir)),
+        ("Graph Coverage & Paths", check_graph_coverage(base_dir)),
     ]
 
     all_pass = True

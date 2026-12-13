@@ -6,10 +6,12 @@
 import json
 import re
 from pathlib import Path
-from typing import List, Set, Dict, Any
+from typing import Any, Dict, List, Set
+
+_STORAGE_ID_PREFIX_RE = re.compile(r"^(p_[0-9a-f]{12})(?:_|$)")
 
 
-def _load_graph(graph_dir: Path) -> Dict[str, Any]:
+def load_graph(graph_dir: Path) -> Dict[str, Any]:
     """
     加载图谱 JSON 文件
 
@@ -42,6 +44,52 @@ def _load_graph(graph_dir: Path) -> Dict[str, Any]:
         data["edges"] = _convert_hyperedges_to_edges(data["graph"]["hyperedges"])
 
     return data
+
+
+_load_graph = load_graph
+
+
+def node_storage_id(node: Dict[str, Any]) -> str | None:
+    """优先依据 source_file 提取本地论文 storage_id，无 source_file 时回退节点 ID 前缀。"""
+    source_file = node.get("source_file")
+    if source_file:
+        source_path = Path(str(source_file).strip().replace("\\", "/"))
+        if source_path.suffix.lower() == ".md" and source_path.stem.startswith("p_") and "_ref_" not in source_path.stem:
+            return source_path.stem
+
+    node_id = node.get("id")
+    if not isinstance(node_id, str) or not node_id or "_ref_" in node_id:
+        return None
+    match = _STORAGE_ID_PREFIX_RE.match(node_id)
+    if match:
+        return match.group(1)
+    if node_id.startswith("p_"):
+        return node_id
+    return None
+
+
+def resolve_paper_graph_node_ids(graph_data: Dict[str, Any], storage_id: str) -> List[str]:
+    """返回图中属于指定 storage_id 的所有节点 ID（按优先度排序）。"""
+    matched: list[tuple[int, str]] = []
+    for node in graph_data.get("nodes", []):
+        if not isinstance(node, dict):
+            continue
+        node_id = node.get("id")
+        if not isinstance(node_id, str) or not node_id:
+            continue
+        if node_storage_id(node) == storage_id or node_id == storage_id or node_id.startswith(storage_id + "_"):
+            file_type = node.get("file_type")
+            if node_id == storage_id:
+                rank = 0
+            elif file_type == "paper" or node_id.endswith("_paper"):
+                rank = 1
+            elif file_type == "document":
+                rank = 2
+            else:
+                rank = 3
+            matched.append((rank, node_id))
+    matched.sort(key=lambda item: item[0])
+    return [node_id for _, node_id in matched]
 
 
 def _convert_hyperedges_to_edges(hyperedges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -109,7 +157,9 @@ def _build_adjacency_list(edges: List[Dict[str, Any]]) -> Dict[str, Set[str]]:
 def find_related_papers(
     graph_dir: Path,
     paper_id: str,
-    depth: int = 1
+    depth: int = 1,
+    *,
+    graph_data: Dict[str, Any] | None = None,
 ) -> List[str]:
     """
     查找相关论文（通过图遍历）
@@ -118,6 +168,7 @@ def find_related_papers(
         graph_dir: graph 目录路径
         paper_id: 论文 ID
         depth: 遍历深度（1=直接相关，2=二度相关）
+        graph_data: 可选，已加载的图谱数据（避免重复读盘）
 
     Returns:
         list[str]: 相关论文的 paper_id 列表
@@ -126,7 +177,7 @@ def find_related_papers(
         FileNotFoundError: 如果 graph.json 不存在
     """
     # 加载图谱
-    graph = _load_graph(graph_dir)
+    graph = graph_data if graph_data is not None else load_graph(graph_dir)
     edges = graph.get("edges", [])
 
     # 构建邻接表
@@ -159,7 +210,9 @@ def find_related_papers(
 def find_papers_by_topic(
     graph_dir: Path,
     topic: str,
-    include_refs: bool = False
+    include_refs: bool = False,
+    *,
+    graph_data: Dict[str, Any] | None = None,
 ) -> List[str]:
     """
     按主题查找论文
@@ -169,15 +222,16 @@ def find_papers_by_topic(
         topic: 主题关键词（大小写不敏感）
                支持多词查询（如 "deep learning"），会分词匹配
         include_refs: 是否包含引用文献节点（默认 False，只返回本地论文）
+        graph_data: 可选，已加载的图谱数据（避免重复读盘）
 
     Returns:
-        list[str]: 匹配的 storage_id 列表（本地论文）或节点 ID 列表（包含引用）
+        list[str]: 匹配的节点 ID 列表
 
     Raises:
         FileNotFoundError: 如果 graph.json 不存在
     """
     # 加载图谱
-    graph = _load_graph(graph_dir)
+    graph = graph_data if graph_data is not None else load_graph(graph_dir)
     nodes = graph.get("nodes", [])
 
     # 规范化主题（小写）
@@ -202,13 +256,9 @@ def find_papers_by_topic(
             # 包含引用文献：排除引用条目节点 (_ref_N)
             if not node_id or "_ref_" in node_id:
                 continue
-            # 本地论文必须以 p_ 开头，引用论文可能没有前缀
         else:
-            # 仅本地论文：必须以 p_ 开头（最可靠的标识）
-            if not node_id or not node_id.startswith("p_"):
-                continue
-            # 排除引用条目节点
-            if "_ref_" in node_id:
+            # 仅本地论文：优先依据 source_file 识别，无 source_file 时回退 p_ 前缀
+            if not node_id or node_storage_id(node) is None:
                 continue
         label = node.get("label", "")
         norm_label = node.get("norm_label", "")

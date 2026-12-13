@@ -1,6 +1,7 @@
 # tests/integration/test_doctor_command.py
 import pytest
 from click.testing import CliRunner
+
 from paperbase.cli.commands.doctor import check_canonical_asset_paths, check_graph, check_llm_config
 from paperbase.cli.main import main
 from paperbase.core.paths import PaperPaths
@@ -159,3 +160,69 @@ def test_doctor_reports_registry_and_canonical_mismatches(tmp_path):
     assert "Canonical not registered: 1" in result.output
     assert "Registry missing canonical: 1" in result.output
     assert "All required checks passed" not in result.output
+
+
+def test_doctor_reports_fts_missing_graph_coverage_and_duplicate_storage(tmp_path):
+    from paperbase.adapters.graphify_adapter import adopt_graphify_output
+    from paperbase.core.chunker import generate_chunks, write_chunks_jsonl
+    from paperbase.core.manifest import create_manifest, save_manifest
+    from paperbase.core.search_engine import SearchEngine
+
+    paths = PaperPaths(storage_id="p_aaa000000001", base_dir=tmp_path)
+    paths.create_directories()
+    md_text = "---\ntitle: Paper A\n---\n\n# Paper A\n\nSome content for indexing.\n"
+    paths.paper_md.write_text(md_text, encoding="utf-8", newline="\n")
+    save_manifest(create_manifest("doi:10.1234/a", "p_aaa000000001"), paths.manifest_json)
+    write_chunks_jsonl(generate_chunks(md_text, "doi:10.1234/a"), paths.chunks_jsonl)
+
+    registry_path = tmp_path / "registry" / "papers.db"
+    registry_path.parent.mkdir()
+    with PaperRegistry(registry_path) as registry:
+        registry.register_paper(
+            paper_id="doi:10.1234/a",
+            storage_id="p_aaa000000001",
+            state=PaperState.READY,
+            title="Paper A",
+        )
+        registry.register_paper(
+            paper_id="fallback:dup",
+            storage_id="p_aaa000000001",
+            state=PaperState.READY,
+            title="Paper A Dup",
+        )
+
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    (graph_dir / "graph.json").write_text('{"nodes": [], "links": []}', encoding="utf-8")
+    (graph_dir / "manifest.json").write_text('{"library/papers/p_aaa000000001.md": 1.0}', encoding="utf-8")
+
+    bad_result = CliRunner().invoke(main, ["--base-dir", str(tmp_path), "doctor"])
+    assert bad_result.exit_code == 1
+    assert "Duplicate storage_id: 1" in bad_result.output
+    assert "FTS index missing" in bad_result.output
+    assert "READY papers missing in graph.json: 2/2" in bad_result.output
+    assert "graph manifest prefixed keys: 1" in bad_result.output
+
+    with PaperRegistry(registry_path) as registry:
+        registry.delete_paper("fallback:dup")
+    with SearchEngine(tmp_path / "index" / "fts.db", tmp_path / "library" / "papers") as engine:
+        engine.build_index()
+
+    graphify_out = tmp_path / "library" / "papers" / "graphify-out"
+    graphify_out.mkdir()
+    (graphify_out / "graph.json").write_text(
+        '{"nodes": [{"id": "n1", "source_file": "p_aaa000000001.md"}], "links": []}',
+        encoding="utf-8",
+    )
+    (graphify_out / "manifest.json").write_text('{"p_aaa000000001.md": 1.0}', encoding="utf-8")
+    assert adopt_graphify_output(tmp_path / "library", graph_dir)["success"] is True
+
+    from paperbase.cli.commands.doctor import (
+        check_fts_index_coverage,
+        check_graph_coverage,
+        check_library_consistency,
+    )
+
+    assert check_library_consistency(tmp_path)[0] is True
+    assert check_fts_index_coverage(tmp_path)[0] is True
+    assert check_graph_coverage(tmp_path)[0] is True

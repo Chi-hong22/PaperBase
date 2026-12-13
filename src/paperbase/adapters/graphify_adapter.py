@@ -5,10 +5,10 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-import shutil
 
 from paperbase.adapters.graphify_runtime import (
     GraphifyRuntime,
@@ -199,6 +199,17 @@ def adopt_graphify_output(library_dir: Path, graph_dir: Path) -> dict:
         graphify_out / "graph.json",
         papers_dir,
     )
+    try:
+        prefixed_keys, duplicate_stems = graph_manifest_path_issues(graphify_out / "manifest.json")
+    except (ValueError, OSError) as exc:
+        return {"success": False, "output": "", "error": f"无法读取 Graphify manifest.json ({exc})"}
+
+    if prefixed_keys:
+        source_errors.insert(
+            0,
+            f"manifest.json 含目录前缀键 {len(prefixed_keys)} 项，"
+            f"裸键与前缀键重复 {len(duplicate_stems)} 项",
+        )
     if source_errors:
         details = "；".join(source_errors[:3])
         remaining = len(source_errors) - 3
@@ -209,7 +220,8 @@ def adopt_graphify_output(library_dir: Path, graph_dir: Path) -> dict:
             "output": "",
             "error": (
                 "Graphify 输出违反 Canonical Markdown 唯一来源约束: "
-                f"{details}。请先将 PDF/URL 转换并写回 paper.md，再重新建图。"
+                f"{details}。请统一在 library/papers 下运行 Graphify，"
+                "并将 PDF/URL 转为 Canonical Markdown 后再建图。"
             ),
         }
 
@@ -225,11 +237,72 @@ def adopt_graphify_output(library_dir: Path, graph_dir: Path) -> dict:
     return {"success": True, "output": "", "error": None}
 
 
+def read_graph_data(graph_json: Path) -> dict:
+    data = json.loads(graph_json.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or any(
+        not isinstance(data.get(key, []), list)
+        for key in ("nodes", "edges", "links", "hyperedges")
+    ):
+        raise ValueError("graph.json has invalid node-link structure")
+    return data
+
+
+def _graph_records(graph_data: dict, *keys: str):
+    for key in keys:
+        for record in graph_data.get(key, []):
+            if isinstance(record, dict):
+                yield record
+
+
+def graph_source_files(graph_data: dict) -> set[str]:
+    """Return the distinct source_file values in graph records."""
+    return {
+        str(record["source_file"]).strip()
+        for record in _graph_records(graph_data, "nodes", "edges", "links", "hyperedges")
+        if record.get("source_file")
+    }
+
+
+def graph_source_storage_ids(graph_data: dict) -> set[str]:
+    """Return Canonical Markdown storage IDs cited by nodes or edges."""
+    return {
+        path.stem
+        for record in _graph_records(graph_data, "nodes", "edges", "links")
+        if (source := record.get("source_file"))
+        and (path := Path(str(source).strip().replace("\\", "/"))).suffix.lower() == ".md"
+        and path.stem.startswith("p_")
+    }
+
+
+def extract_graph_source_storage_ids(graph_json: Path) -> set[str]:
+    try:
+        return graph_source_storage_ids(read_graph_data(graph_json))
+    except (ValueError, OSError):
+        return set()
+
+
+def has_graph_source_path_prefix(source: str) -> bool:
+    return "/" in source or "\\" in source or Path(source).parent != Path(".")
+
+
+def graph_manifest_path_issues(manifest_json: Path) -> tuple[set[str], set[str]]:
+    """Return prefixed keys and stems shared by bare and prefixed keys."""
+    if not manifest_json.is_file():
+        return set(), set()
+    data = json.loads(manifest_json.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return set(), set()
+    prefixed = {key for key in data if has_graph_source_path_prefix(key)}
+    bare_stems = {Path(key).stem for key in data.keys() - prefixed}
+    prefixed_stems = {Path(key.replace("\\", "/")).stem for key in prefixed}
+    return prefixed, bare_stems & prefixed_stems
+
+
 def _validate_canonical_graph_sources(graph_json: Path, papers_dir: Path) -> list[str]:
     """验证图谱证据只来自 library/papers/*.md。"""
     try:
-        graph_data = json.loads(graph_json.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+        graph_data = read_graph_data(graph_json)
+    except (ValueError, OSError) as exc:
         return [f"无法读取 graph.json ({exc})"]
 
     errors: list[str] = []
@@ -263,11 +336,14 @@ def _validate_canonical_graph_sources(graph_json: Path, papers_dir: Path) -> lis
                 continue
 
             source_path = Path(source_text)
+            if has_graph_source_path_prefix(source_text):
+                errors.append(f"source_file 含目录前缀 {source_text}")
+                continue
             if source_path.suffix.lower() != ".md":
                 errors.append(f"发现非 Markdown 来源 {source_text}")
                 continue
 
-            candidate = source_path if source_path.is_absolute() else papers_root / source_path
+            candidate = papers_root / source_path
             try:
                 resolved = candidate.resolve()
                 resolved.relative_to(papers_root)
@@ -288,8 +364,12 @@ def _replace_graph_output(graphify_out: Path, graph_dir: Path) -> None:
     staged_graph = staging_root / "new"
     previous_graph = staging_root / "previous"
 
+    def ignore(path: str, names: list[str]) -> set[str]:
+        allowed = {"graph.json", "GRAPH_REPORT.md", "manifest.json", "cost.json"}
+        return {name for name in names if name not in allowed or not (Path(path) / name).is_file()}
+
     try:
-        shutil.copytree(graphify_out, staged_graph)
+        shutil.copytree(graphify_out, staged_graph, ignore=ignore)
         if graph_dir.exists():
             graph_dir.replace(previous_graph)
 

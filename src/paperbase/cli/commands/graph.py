@@ -7,6 +7,7 @@ from rich.console import Console
 
 from paperbase.adapters.graphify_adapter import (
     adopt_graphify_output,
+    extract_graph_source_storage_ids,
     get_graph_stats,
     run_graphify,
 )
@@ -195,12 +196,14 @@ def update(ctx, force: bool, incremental: bool):
     # Step 4: 更新状态
     stats = get_graph_stats(graph_dir)
     review_count = _project_review_state(base_dir, blocked_papers)
-    updated_count = _project_index_state(base_dir, graphable_papers)
+    covered_papers, uncovered_papers = _split_by_graph_coverage(graph_dir, graphable_papers)
+    updated_count = _project_index_state(base_dir, covered_papers)
 
-    console.print(f"[green]✓ 索引更新完成[/green]")
+    console.print("[green]✓ 索引更新完成[/green]")
     console.print(f"   已索引: {updated_count} 篇论文")
     console.print(f"   需审核: {review_count} 篇论文")
     console.print(f"   索引文件: {len(stats['files'])} 个")
+    _warn_uncovered_papers(console, uncovered_papers)
 
 
 @graph.command()
@@ -252,21 +255,24 @@ def adopt(ctx, force: bool, incremental: bool):
         )
         raise click.Abort()
 
+    graph_dir = base_dir / "graph"
     result = adopt_graphify_output(
         library_dir=base_dir / "library",
-        graph_dir=base_dir / "graph",
+        graph_dir=graph_dir,
     )
     if not result["success"]:
         console.print(f"[red]Graphify 输出接纳失败: {result['error']}[/red]")
         raise click.Abort()
 
-    updated_count = _project_index_state(base_dir, graphable_papers)
+    covered_papers, uncovered_papers = _split_by_graph_coverage(graph_dir, graphable_papers)
+    updated_count = _project_index_state(base_dir, covered_papers)
     review_count = 0
-    stats = get_graph_stats(base_dir / "graph")
+    stats = get_graph_stats(graph_dir)
     console.print("[green]✓ 已接纳 Graphify Agent 图谱[/green]")
     console.print(f"   已索引: {updated_count} 篇论文")
     console.print(f"   需审核: {review_count} 篇论文")
     console.print(f"   节点: {stats['nodes']}，边: {stats['edges']}")
+    _warn_uncovered_papers(console, uncovered_papers)
 
 
 def _load_headless_graphify_config(
@@ -371,6 +377,28 @@ def _inspect_canonical_for_graph(path: Path, minimum_chars: int) -> str | None:
     return inspectCanonicalTextForGraph(content, minimum_chars)
 
 
+def _split_by_graph_coverage(
+    graph_dir: Path,
+    papers: list[dict],
+) -> tuple[list[dict], list[dict]]:
+    """只把 graph.json 中实际出现 source_file 来源节点的论文推进为 READY。"""
+    covered_ids = extract_graph_source_storage_ids(graph_dir / "graph.json")
+    covered = [paper for paper in papers if paper["storage_id"] in covered_ids]
+    uncovered = [paper for paper in papers if paper["storage_id"] not in covered_ids]
+    return covered, uncovered
+
+
+def _warn_uncovered_papers(console: Console, uncovered_papers: list[dict]) -> None:
+    if not uncovered_papers:
+        return
+    console.print(
+        f"[yellow]⚠ 以下 {len(uncovered_papers)} 篇论文未在 graph.json 中找到来源节点，"
+        "保持 NORMALIZED：[/yellow]"
+    )
+    for paper in uncovered_papers:
+        console.print(f"   - {paper['storage_id']}")
+
+
 def _project_index_state(base_dir: Path, papers: list[dict]) -> int:
     """将已生成的图谱状态写回 manifest 和 Registry。"""
     now = now_iso8601()
@@ -443,13 +471,13 @@ def status(ctx):
         return
 
     stats = get_graph_stats(graph_dir)
-    console.print(f"[cyan]索引状态[/cyan]")
+    console.print("[cyan]索引状态[/cyan]")
     console.print(f"  位置: {graph_dir}")
     console.print(f"  索引文件: {len(stats['files'])} 个")
     console.print(f"  节点: {stats['nodes']}")
     console.print(f"  边: {stats['edges']}")
     if stats['files']:
-        console.print(f"  详细:")
+        console.print("  详细:")
         for f in stats['files']:
             console.print(f"    - {f}")
 

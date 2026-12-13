@@ -3,10 +3,21 @@
 测试图谱查询功能
 """
 
-import pytest
 import json
-from pathlib import Path
-from paperbase.core.graph_query import find_related_papers, find_papers_by_topic
+
+import pytest
+from click.testing import CliRunner
+
+from paperbase.cli.main import main
+from paperbase.core.graph_query import (
+    find_papers_by_topic,
+    find_related_papers,
+    load_graph,
+    node_storage_id,
+    resolve_paper_graph_node_ids,
+)
+from paperbase.core.registry import PaperRegistry
+from paperbase.schemas.manifest import PaperState
 
 
 @pytest.fixture
@@ -204,3 +215,89 @@ def test_find_papers_by_topic_no_graph_file(tmp_path):
             graph_dir=empty_dir,
             topic="test"
         )
+
+
+def test_source_file_maps_real_graphify_node_ids_and_loads_once(monkeypatch, tmp_path):
+    """带 source_file 的真实 Graphify 节点 ID（如 library_papers_p_*）应可被识别且查询仅加载图谱一次。"""
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    graph_payload = {
+        "nodes": [
+            {
+                "id": "library_papers_p_111111111111_bathymetric_slam",
+                "label": "Bathymetric SLAM Paper",
+                "norm_label": "bathymetric slam paper",
+                "file_type": "paper",
+                "source_file": "p_111111111111.md",
+            },
+            {
+                "id": "library_papers_p_222222222222_factor_graph",
+                "label": "Factor Graph SLAM",
+                "norm_label": "factor graph slam",
+                "file_type": "paper",
+                "source_file": "p_222222222222.md",
+            },
+        ],
+        "links": [
+            {
+                "source": "library_papers_p_111111111111_bathymetric_slam",
+                "target": "library_papers_p_222222222222_factor_graph",
+                "label": "RELATED_TO",
+            }
+        ],
+    }
+    (graph_dir / "graph.json").write_text(json.dumps(graph_payload), encoding="utf-8")
+
+    registry_dir = tmp_path / "registry"
+    registry_dir.mkdir()
+    with PaperRegistry(registry_dir / "papers.db") as registry:
+        registry.register_paper(
+            paper_id="doi:10.1000/one",
+            storage_id="p_111111111111",
+            state=PaperState.READY,
+            title="Bathymetric SLAM Paper",
+            authors=["Ada Lovelace"],
+            year=2025,
+        )
+        registry.register_paper(
+            paper_id="doi:10.1000/two",
+            storage_id="p_222222222222",
+            state=PaperState.READY,
+            title="Factor Graph SLAM",
+            authors=["Alan Turing"],
+            year=2026,
+        )
+
+    assert node_storage_id(graph_payload["nodes"][0]) == "p_111111111111"
+    assert resolve_paper_graph_node_ids(graph_payload, "p_111111111111") == [
+        "library_papers_p_111111111111_bathymetric_slam"
+    ]
+    assert find_papers_by_topic(graph_dir, "bathymetric") == [
+        "library_papers_p_111111111111_bathymetric_slam"
+    ]
+
+    load_calls = 0
+    original_load = load_graph
+
+    def counting_load(gdir):
+        nonlocal load_calls
+        load_calls += 1
+        return original_load(gdir)
+
+    monkeypatch.setattr("paperbase.cli.commands.query.load_graph", counting_load)
+    monkeypatch.setenv("COLUMNS", "140")
+    runner = CliRunner()
+    rel = runner.invoke(main, ["--base-dir", str(tmp_path), "query", "related", "doi:10.1000/one"])
+    assert rel.exit_code == 0, rel.output
+    assert "Factor Graph SLAM" in rel.output
+    assert "Alan Turing" in rel.output
+    assert "doi:10.1000/two" in rel.output
+    assert load_calls == 1
+
+    top = runner.invoke(main, ["--base-dir", str(tmp_path), "query", "topic", "factor"])
+    assert top.exit_code == 0, top.output
+    assert "Factor Graph SLAM" in top.output
+    assert "Alan Turing" in top.output
+    assert "doi:10.1000/two" in top.output
+    assert "2026" in top.output
+    assert load_calls == 2

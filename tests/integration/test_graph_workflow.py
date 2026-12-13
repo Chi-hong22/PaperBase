@@ -145,13 +145,22 @@ def test_graph_workflow_end_to_end(monkeypatch, tmp_path):
         assert process_timeout is None
         assert api_timeout == 600
         graph_dir.mkdir(parents=True, exist_ok=True)
+        papers_dir = library_dir / "papers"
+        nodes = [
+            {
+                "id": f"{p.stem}_node",
+                "file_type": "paper",
+                "source_file": p.name,
+            }
+            for p in sorted(papers_dir.glob("p_*.md"))
+        ]
         (graph_dir / "graph.json").write_text(
             json.dumps(
                 {
                     "directed": False,
                     "multigraph": False,
                     "graph": {},
-                    "nodes": [],
+                    "nodes": nodes,
                     "links": [],
                 }
             ),
@@ -215,10 +224,17 @@ def test_graph_adopt_projects_agent_output_without_running_headless(monkeypatch,
     assert ingest_result.exit_code == 0, ingest_result.output
 
     papers_dir = tmp_path / "library" / "papers"
+    md_files = sorted(papers_dir.glob("p_*.md"))
+    assert len(md_files) == 1
     graphify_out = papers_dir / "graphify-out"
     graphify_out.mkdir()
     (graphify_out / "graph.json").write_text(
-        json.dumps({"nodes": [{"id": "agent"}], "links": []}),
+        json.dumps(
+            {
+                "nodes": [{"id": "agent", "source_file": md_files[0].name}],
+                "links": [],
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -505,3 +521,38 @@ def test_graph_adopt_keeps_metadata_only_paper_in_needs_review(tmp_path):
     )
     assert preflight_result.exit_code == 0, preflight_result.output
     assert "需审核: 1" in preflight_result.output
+
+
+def test_graph_adopt_keeps_uncovered_paper_normalized(tmp_path):
+    """graph.json 未包含某篇论文的 source_file 时，不得将其标为 READY。"""
+    pdf_path = Path(__file__).parents[1] / "fixtures" / "sample_liu2025.pdf"
+    runner = CliRunner()
+    ingest_result = runner.invoke(
+        main,
+        ["--base-dir", str(tmp_path), "ingest", "--file", str(pdf_path), "--no-graph"],
+    )
+    assert ingest_result.exit_code == 0, ingest_result.output
+
+    with PaperRegistry(tmp_path / "registry" / "papers.db") as registry:
+        paper = registry.list_papers()[0]
+
+    graphify_out = tmp_path / "library" / "papers" / "graphify-out"
+    graphify_out.mkdir()
+    (graphify_out / "graph.json").write_text(
+        json.dumps({"nodes": [], "links": []}),
+        encoding="utf-8",
+    )
+
+    adopt_result = runner.invoke(
+        main,
+        ["--base-dir", str(tmp_path), "graph", "adopt"],
+    )
+
+    assert adopt_result.exit_code == 0, adopt_result.output
+    assert "已索引: 0 篇论文" in adopt_result.output
+    assert "保持 NORMALIZED" in adopt_result.output
+    assert paper["storage_id"] in adopt_result.output
+    paths = PaperPaths(storage_id=paper["storage_id"], base_dir=tmp_path)
+    assert load_manifest(paths.manifest_json).state == PaperState.NORMALIZED
+    with PaperRegistry(tmp_path / "registry" / "papers.db") as registry:
+        assert registry.get_paper(paper["paper_id"])["state"] == PaperState.NORMALIZED.value

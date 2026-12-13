@@ -7,12 +7,19 @@ CLI 高级用户参数化查询接口。
 - /paperbase skill: 自动路由 + 自然语言，适合 AI Agent 工作流
 """
 
-import click
 import json
+
+import click
 from rich.console import Console
 from rich.table import Table
-from pathlib import Path
-from paperbase.core.graph_query import find_related_papers, find_papers_by_topic
+
+from paperbase.core.graph_query import (
+    find_papers_by_topic,
+    find_related_papers,
+    load_graph,
+    node_storage_id,
+    resolve_paper_graph_node_ids,
+)
 from paperbase.core.registry import PaperRegistry
 
 
@@ -88,19 +95,20 @@ def related(ctx, paper_id: str, depth: int):
 
     storage_id = paper_info["storage_id"]
 
-    # 图谱中的节点可能有后缀（如 _paper），需要找到匹配的节点 ID
-    # 先尝试精确匹配，如果不存在则尝试带后缀的变体
-    import json
-    graph_file = graph_dir / "graph.json"
-    with open(graph_file, "r", encoding="utf-8") as f:
-        graph_data = json.load(f)
+    # 单次加载图谱，并优先通过 source_file（回退节点 ID 前缀）定位起始节点
+    try:
+        graph_data = load_graph(graph_dir)
+    except FileNotFoundError as e:
+        console.print(f"[red]错误: {e}[/red]")
+        registry.close()
+        return
 
-    # 查找匹配的节点 ID（可能是 storage_id 或 storage_id_paper 等）
-    all_node_ids = [n.get("id") for n in graph_data.get("nodes", []) if n.get("id")]
-    graph_node_id = None
-
-    # 构建邻接表以检查哪些节点有连接
-    edges = graph_data.get("links", graph_data.get("edges", []))
+    nodes_by_id = {
+        n.get("id"): n
+        for n in graph_data.get("nodes", [])
+        if isinstance(n, dict) and n.get("id")
+    }
+    edges = graph_data.get("edges", [])
     connected_nodes = set()
     for edge in edges:
         source = edge.get("source")
@@ -110,22 +118,9 @@ def related(ctx, paper_id: str, depth: int):
         if target:
             connected_nodes.add(target)
 
-    # 尝试精确匹配
-    if storage_id in all_node_ids and storage_id in connected_nodes:
-        graph_node_id = storage_id
-    else:
-        # 尝试找到以 storage_id 开头的节点
-        matches = [nid for nid in all_node_ids if nid.startswith(storage_id + "_")]
-        if matches:
-            # 优先选择有连接的节点
-            connected_matches = [m for m in matches if m in connected_nodes]
-            if connected_matches:
-                # 在有连接的节点中，优先选择 _paper 后缀
-                paper_suffix = [m for m in connected_matches if m.endswith("_paper")]
-                graph_node_id = paper_suffix[0] if paper_suffix else connected_matches[0]
-            else:
-                # 如果都没有连接，则选择第一个
-                graph_node_id = matches[0]
+    candidate_ids = resolve_paper_graph_node_ids(graph_data, storage_id)
+    connected_candidates = [nid for nid in candidate_ids if nid in connected_nodes]
+    graph_node_id = connected_candidates[0] if connected_candidates else (candidate_ids[0] if candidate_ids else None)
 
     if not graph_node_id:
         console.print(f"[yellow]论文 {paper_id} 不在知识图谱中[/yellow]")
@@ -133,13 +128,8 @@ def related(ctx, paper_id: str, depth: int):
         registry.close()
         return
 
-    # 执行查询（使用图谱节点 ID）
-    try:
-        related_node_ids = find_related_papers(graph_dir, graph_node_id, depth)
-    except FileNotFoundError as e:
-        console.print(f"[red]错误: {e}[/red]")
-        registry.close()
-        return
+    # 执行查询（复用已加载的图谱数据）
+    related_node_ids = find_related_papers(graph_dir, graph_node_id, depth, graph_data=graph_data)
 
     if not related_node_ids:
         console.print(f"[yellow]未找到与 {paper_id} 相关的论文[/yellow]")
@@ -154,21 +144,18 @@ def related(ctx, paper_id: str, depth: int):
     table.add_column("Year", style="green", width=6)
 
     papers = registry.list_papers()
+    papers_by_storage_id = {p["storage_id"]: p for p in papers}
     seen_storage_ids = set()  # 去重
 
     for node_id in related_node_ids:
-        # 提取 storage_id（去除后缀）
-        import re
-        storage_id_match = re.match(r'^(p_[0-9a-f]{12})', node_id)
-        sid = storage_id_match.group(1) if storage_id_match else node_id
-
-        # 去重
-        if sid in seen_storage_ids:
+        node = nodes_by_id.get(node_id)
+        sid = (node_storage_id(node) if node else None) or node_id
+        if sid == storage_id or sid in seen_storage_ids:
             continue
         seen_storage_ids.add(sid)
 
         # 通过 storage_id 查找 paper
-        paper = next((p for p in papers if p["storage_id"] == sid), None)
+        paper = papers_by_storage_id.get(sid)
 
         if paper:
             pid = paper["paper_id"]
@@ -202,9 +189,7 @@ def related(ctx, paper_id: str, depth: int):
 
             table.add_row(pid, title, authors, year)
         else:
-            # storage_id 不在 registry 中（引用文献）
-            # 从图谱中提取标题
-            node = next((n for n in graph_data.get("nodes", []) if n.get("id") == node_id), None)
+            # storage_id 不在 registry 中（引用文献或纯概念节点）
             ref_title = node.get("label", "N/A") if node else "N/A"
 
             # 截断
@@ -254,12 +239,14 @@ def topic(ctx, topic: str, include_refs: bool):
         console.print("[yellow]Registry 不存在，请先摄入论文[/yellow]")
         return
 
-    # 执行查询（返回 node_id 列表）
+    # 单次加载图谱并执行查询
     try:
-        matched_node_ids = find_papers_by_topic(graph_dir, topic, include_refs)
+        graph_data = load_graph(graph_dir)
     except FileNotFoundError as e:
         console.print(f"[red]错误: {e}[/red]")
         return
+
+    matched_node_ids = find_papers_by_topic(graph_dir, topic, include_refs, graph_data=graph_data)
 
     if not matched_node_ids:
         console.print(f"[yellow]未找到主题为 '{topic}' 的论文[/yellow]")
@@ -268,6 +255,12 @@ def topic(ctx, topic: str, include_refs: bool):
     # 将 node_id 转换为 paper_id 并获取元数据
     registry = PaperRegistry(registry_path)
     papers = registry.list_papers()
+    papers_by_storage_id = {p["storage_id"]: p for p in papers}
+    nodes_by_id = {
+        n.get("id"): n
+        for n in graph_data.get("nodes", [])
+        if isinstance(n, dict) and n.get("id")
+    }
 
     # 分离本地论文和引用文献
     local_papers = []
@@ -275,24 +268,17 @@ def topic(ctx, topic: str, include_refs: bool):
     seen_storage_ids = set()  # 去重集合
 
     for nid in matched_node_ids:
-        # 判断是否为本地论文：所有以 p_ 开头的节点（除了 _ref_ 条目）
-        import re
-        is_local = nid.startswith('p_') and '_ref_' not in nid
+        node = nodes_by_id.get(nid)
+        storage_id = node_storage_id(node) if node else None
 
-        if is_local:
-            # 提取 storage_id（去除可能的后缀）
-            # p_a7f3b2c1d4e5_paper → p_a7f3b2c1d4e5
-            # p_a7f3b2c1d4e5_attention_is_all_you_need → p_a7f3b2c1d4e5
-            storage_id_match = re.match(r'^(p_[0-9a-f]{12})', nid)
-            storage_id = storage_id_match.group(1) if storage_id_match else nid
-
+        if storage_id is not None:
             # 去重：跳过已处理的 storage_id
             if storage_id in seen_storage_ids:
                 continue
             seen_storage_ids.add(storage_id)
 
             # 本地论文：从 registry 查找
-            paper = next((p for p in papers if p["storage_id"] == storage_id), None)
+            paper = papers_by_storage_id.get(storage_id)
             if paper:
                 local_papers.append({
                     "id": paper["paper_id"],
@@ -302,19 +288,10 @@ def topic(ctx, topic: str, include_refs: bool):
                     "type": "本地"
                 })
         else:
-            # 引用文献：从 graph.json 提取标签作为标题
-            # 提取 storage_id 前缀（用于显示来源）
-            storage_prefix = nid.split('_')[0] + '_' + nid.split('_')[1] if '_' in nid else nid
-            source_paper = next((p for p in papers if p["storage_id"] == storage_prefix), None)
+            # 引用文献：从已加载图谱节点提取标签作为标题
+            storage_prefix = nid.split("_")[0] + "_" + nid.split("_")[1] if "_" in nid else nid
+            source_paper = papers_by_storage_id.get(storage_prefix)
             source_info = f"引用自: {source_paper['title'][:20]}..." if source_paper else "引用文献"
-
-            # 从节点标签提取标题（需要重新加载图谱）
-            import json
-            graph_file = graph_dir / "graph.json"
-            with open(graph_file, "r", encoding="utf-8") as f:
-                graph_data = json.load(f)
-
-            node = next((n for n in graph_data.get("nodes", []) if n.get("id") == nid), None)
             ref_title = node.get("label", "N/A") if node else "N/A"
 
             ref_papers.append({
