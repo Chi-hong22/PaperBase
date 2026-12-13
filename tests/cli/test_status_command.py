@@ -70,3 +70,44 @@ def test_status_reports_fts_and_graph_coverage_truthfully(tmp_path):
     assert "READY 1 篇" in summary.output
     assert "全文索引 1 篇" in summary.output
     assert "图谱来源 1 篇" in summary.output
+
+
+def test_status_displays_and_looks_up_zotero_key(tmp_path):
+    registry_dir = tmp_path / "registry"
+    registry_dir.mkdir(parents=True, exist_ok=True)
+    with PaperRegistry(registry_dir / "papers.db") as registry:
+        registry.register_paper(
+            paper_id="doi:10.1234/zot-status",
+            storage_id="p_zotstat0001",
+            state=PaperState.NORMALIZED,
+            title="Zotero Tracked Paper",
+            year=2026,
+            zotero_item_key="ABCDEF12",
+        )
+
+    runner = CliRunner()
+    by_paper = runner.invoke(
+        main, ["--base-dir", str(tmp_path), "status", "doi:10.1234/zot-status"]
+    )
+    assert by_paper.exit_code == 0, by_paper.output
+    assert "Zotero Key: ABCDEF12" in by_paper.output
+
+    by_zot = runner.invoke(
+        main,
+        [
+            "--base-dir",
+            str(tmp_path),
+            "status",
+            "--zotero-key",
+            "zotero://select/library/items/ABCDEF12",
+        ],
+    )
+    assert by_zot.exit_code == 0, by_zot.output
+    assert "Paper ID: doi:10.1234/zot-status" in by_zot.output
+    assert "Zotero Key: ABCDEF12" in by_zot.output
+
+    missing = runner.invoke(
+        main, ["--base-dir", str(tmp_path), "status", "--zotero-key", "MISSING1"]
+    )
+    assert missing.exit_code == 0, missing.output
+    assert "未找到 Zotero 条目对应的论文: MISSING1" in missing.output

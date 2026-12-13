@@ -43,10 +43,17 @@ class PaperRegistry:
                 authors TEXT,  -- JSON array
                 year INTEGER,
                 doi TEXT,
+                zotero_item_key TEXT,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        existing_columns = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(papers)").fetchall()
+        }
+        if "zotero_item_key" not in existing_columns:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN zotero_item_key TEXT")
         self.conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_papers_state ON papers(state)
         """)
@@ -56,7 +63,23 @@ class PaperRegistry:
         self.conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_papers_doi ON papers(doi)
         """)
+        self.conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_papers_zotero_item_key ON papers(zotero_item_key)
+        """)
         self.conn.commit()
+
+    def _row_to_dict(self, row: sqlite3.Row) -> dict:
+        result = dict(row)
+        # 处理 authors 字段：可能是 JSON 数组或普通字符串（向后兼容）
+        if result["authors"]:
+            try:
+                result["authors"] = json.loads(result["authors"])
+            except (json.JSONDecodeError, TypeError):
+                logger.debug(
+                    "Authors field is not JSON for paper %s, keeping as-is",
+                    result.get("paper_id"),
+                )
+        return result
 
     def register_paper(
         self,
@@ -66,15 +89,18 @@ class PaperRegistry:
         title: str | None = None,
         authors: list[str] | None = None,
         year: int | None = None,
-        doi: str | None = None
+        doi: str | None = None,
+        zotero_item_key: str | None = None,
     ):
         """注册或更新论文"""
         authors_json = json.dumps(authors or [])
         now = now_iso8601()
 
         self.conn.execute("""
-            INSERT INTO papers (paper_id, storage_id, state, title, authors, year, doi, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO papers (
+                paper_id, storage_id, state, title, authors, year, doi, zotero_item_key, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(paper_id) DO UPDATE SET
                 storage_id = excluded.storage_id,
                 state = excluded.state,
@@ -82,8 +108,9 @@ class PaperRegistry:
                 authors = excluded.authors,
                 year = excluded.year,
                 doi = excluded.doi,
+                zotero_item_key = COALESCE(excluded.zotero_item_key, papers.zotero_item_key),
                 updated_at = excluded.updated_at
-        """, (paper_id, storage_id, state.value, title, authors_json, year, doi, now))
+        """, (paper_id, storage_id, state.value, title, authors_json, year, doi, zotero_item_key, now))
         self.conn.commit()
 
     def get_paper(self, paper_id: str) -> dict | None:
@@ -93,17 +120,7 @@ class PaperRegistry:
             (paper_id,)
         )
         row = cursor.fetchone()
-        if row:
-            result = dict(row)
-            # 处理 authors 字段：可能是 JSON 数组或普通字符串（向后兼容）
-            if result["authors"]:
-                try:
-                    result["authors"] = json.loads(result["authors"])
-                except (json.JSONDecodeError, TypeError):
-                    # 兼容旧数据格式
-                    logger.debug(f"Authors field is not JSON for paper {paper_id}, keeping as-is")
-            return result
-        return None
+        return self._row_to_dict(row) if row else None
 
     def update_state(self, paper_id: str, state: PaperState):
         """更新论文状态"""
@@ -111,6 +128,15 @@ class PaperRegistry:
         self.conn.execute(
             "UPDATE papers SET state = ?, updated_at = ? WHERE paper_id = ?",
             (state.value, now, paper_id)
+        )
+        self.conn.commit()
+
+    def update_zotero_item_key(self, paper_id: str, zotero_item_key: str | None):
+        """更新论文的 Zotero item key"""
+        now = now_iso8601()
+        self.conn.execute(
+            "UPDATE papers SET zotero_item_key = ?, updated_at = ? WHERE paper_id = ?",
+            (zotero_item_key, now, paper_id),
         )
         self.conn.commit()
 
@@ -126,18 +152,7 @@ class PaperRegistry:
                 "SELECT * FROM papers ORDER BY updated_at DESC"
             )
 
-        results = []
-        for row in cursor.fetchall():
-            result = dict(row)
-            # 处理 authors 字段：可能是 JSON 数组或普通字符串（向后兼容）
-            if result["authors"]:
-                try:
-                    result["authors"] = json.loads(result["authors"])
-                except (json.JSONDecodeError, TypeError):
-                    # 兼容旧数据格式
-                    pass
-            results.append(result)
-        return results
+        return [self._row_to_dict(row) for row in cursor.fetchall()]
 
     def delete_paper(self, paper_id: str):
         """删除论文记录"""
@@ -154,15 +169,7 @@ class PaperRegistry:
             (doi,)
         )
         row = cursor.fetchone()
-        if row:
-            result = dict(row)
-            if result["authors"]:
-                try:
-                    result["authors"] = json.loads(result["authors"])
-                except (json.JSONDecodeError, TypeError):
-                    pass
-            return result
-        return None
+        return self._row_to_dict(row) if row else None
 
     def find_by_title(self, title: str) -> dict | None:
         """通过标题精确匹配查找论文"""
@@ -171,15 +178,16 @@ class PaperRegistry:
             (title,)
         )
         row = cursor.fetchone()
-        if row:
-            result = dict(row)
-            if result["authors"]:
-                try:
-                    result["authors"] = json.loads(result["authors"])
-                except (json.JSONDecodeError, TypeError):
-                    pass
-            return result
-        return None
+        return self._row_to_dict(row) if row else None
+
+    def find_by_zotero_key(self, zotero_item_key: str) -> dict | None:
+        """通过 Zotero item key 查找论文"""
+        cursor = self.conn.execute(
+            "SELECT * FROM papers WHERE zotero_item_key = ?",
+            (zotero_item_key,),
+        )
+        row = cursor.fetchone()
+        return self._row_to_dict(row) if row else None
 
     def close(self):
         """关闭连接"""

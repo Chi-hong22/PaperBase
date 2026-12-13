@@ -124,6 +124,7 @@ def check_library_consistency(base_dir: Path) -> Tuple[bool, str]:
         sid for sid in canonical_ids if not (papers_dir / sid / "manifest.json").is_file()
     ]
     try:
+        from paperbase.core.manifest import load_manifest
         from paperbase.core.registry import PaperRegistry
 
         with PaperRegistry(registry_path) as registry:
@@ -134,6 +135,22 @@ def check_library_consistency(base_dir: Path) -> Tuple[bool, str]:
     registry_ids = {paper["storage_id"] for paper in rows}
     sid_counts = Counter(paper["storage_id"] for paper in rows)
     duplicate_storage_ids = [sid for sid, count in sid_counts.items() if count > 1]
+    zotero_key_counts = Counter(
+        paper["zotero_item_key"] for paper in rows if paper.get("zotero_item_key")
+    )
+    duplicate_zotero_keys = [key for key, count in zotero_key_counts.items() if count > 1]
+
+    zotero_key_mismatches = 0
+    for paper in rows:
+        manifest_path = papers_dir / paper["storage_id"] / "manifest.json"
+        if not manifest_path.is_file():
+            continue
+        try:
+            manifest = load_manifest(manifest_path)
+        except Exception:
+            continue
+        if manifest.zotero_item_key != paper.get("zotero_item_key"):
+            zotero_key_mismatches += 1
 
     canonical_not_registered = canonical_ids - registry_ids
     registry_missing_canonical = registry_ids - canonical_ids
@@ -148,6 +165,10 @@ def check_library_consistency(base_dir: Path) -> Tuple[bool, str]:
         issues.append(f"Missing manifest: {len(missing_manifests)}")
     if duplicate_storage_ids:
         issues.append(f"Duplicate storage_id: {len(duplicate_storage_ids)}")
+    if duplicate_zotero_keys:
+        issues.append(f"Duplicate zotero_item_key: {len(duplicate_zotero_keys)}")
+    if zotero_key_mismatches:
+        issues.append(f"Zotero key mismatch: {zotero_key_mismatches}")
 
     if issues:
         return False, "; ".join(issues)

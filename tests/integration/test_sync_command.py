@@ -232,3 +232,49 @@ doi: 10.1234/new-registry
         rebuilt = registry.get_paper(paper_id)
     assert rebuilt is not None
     assert rebuilt["storage_id"] == paths.storage_id
+
+
+def test_sync_yes_syncs_zotero_item_key_for_unregistered_and_existing_papers(tmp_path):
+    unreg_id = "doi:10.1234/zot-unreg"
+    unreg_paths = PaperPaths(storage_id="p_zotunreg01", base_dir=tmp_path)
+    unreg_paths.create_directories()
+    unreg_paths.paper_md.write_text(
+        "---\ntitle: Unregistered Zotero\nauthors: [Ada]\nyear: 2026\n---\n# Body\n",
+        encoding="utf-8",
+    )
+    unreg_manifest = create_manifest(unreg_id, unreg_paths.storage_id)
+    unreg_manifest.zotero_item_key = "ZOTUNREG"
+    save_manifest(unreg_manifest, unreg_paths.manifest_json)
+
+    exist_id = "doi:10.1234/zot-exist"
+    exist_paths = PaperPaths(storage_id="p_zotexist01", base_dir=tmp_path)
+    exist_paths.create_directories()
+    exist_paths.paper_md.write_text(
+        "---\ntitle: Existing Zotero\nauthors: [Grace]\nyear: 2026\n---\n# Body\n",
+        encoding="utf-8",
+    )
+    exist_manifest = create_manifest(exist_id, exist_paths.storage_id)
+    exist_manifest.zotero_item_key = "ZOTSYNC1"
+    save_manifest(exist_manifest, exist_paths.manifest_json)
+
+    registry_path = tmp_path / "registry" / "papers.db"
+    registry_path.parent.mkdir()
+    with PaperRegistry(registry_path) as registry:
+        registry.register_paper(
+            paper_id=exist_id,
+            storage_id=exist_paths.storage_id,
+            state=PaperState.NORMALIZED,
+            title="Existing Zotero",
+        )
+
+    runner = CliRunner()
+    dry = runner.invoke(main, ["--base-dir", str(tmp_path), "sync", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert "Zotero Key 需同步: 1 篇" in dry.output
+
+    res = runner.invoke(main, ["--base-dir", str(tmp_path), "sync", "--yes"])
+    assert res.exit_code == 0, res.output
+    assert "已同步 Zotero Key: 1" in res.output
+    with PaperRegistry(registry_path) as registry:
+        assert registry.find_by_zotero_key("ZOTUNREG")["paper_id"] == unreg_id
+        assert registry.find_by_zotero_key("ZOTSYNC1")["paper_id"] == exist_id

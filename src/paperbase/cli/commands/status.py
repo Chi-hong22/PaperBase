@@ -34,8 +34,15 @@ def _get_graph_covered_storage_ids(base_dir: Path) -> set[str] | None:
 @click.argument("paper_id", required=False)
 @click.option("--year", type=int, help="按年份过滤")
 @click.option("--state", type=str, help="按状态过滤（raw/normalized/ready）")
+@click.option("--zotero-key", type=str, help="按 Zotero item key 查询论文")
 @click.pass_context
-def status(ctx, paper_id: str | None, year: int | None, state: str | None):
+def status(
+    ctx,
+    paper_id: str | None,
+    year: int | None,
+    state: str | None,
+    zotero_key: str | None,
+):
     """查询论文状态"""
     console = Console()
     base_dir = ctx.obj["base_dir"]
@@ -49,9 +56,19 @@ def status(ctx, paper_id: str | None, year: int | None, state: str | None):
         fts_ids = _get_fts_paper_ids(base_dir)
         graph_ids = _get_graph_covered_storage_ids(base_dir)
 
-        if paper_id:
+        if paper_id or zotero_key:
             # 查询单篇
-            paper = registry.get_paper(paper_id)
+            if zotero_key:
+                lookup_key = (
+                    zotero_key.split("/items/")[-1].strip()
+                    if zotero_key.startswith("zotero://") and "/items/" in zotero_key
+                    else zotero_key.strip()
+                )
+                paper = registry.find_by_zotero_key(lookup_key)
+                not_found_msg = f"未找到 Zotero 条目对应的论文: {lookup_key}"
+            else:
+                paper = registry.get_paper(paper_id)
+                not_found_msg = f"未找到论文: {paper_id}"
             if paper:
                 fts_status = (
                     "未知（索引不存在）"
@@ -65,13 +82,15 @@ def status(ctx, paper_id: str | None, year: int | None, state: str | None):
                 )
                 console.print(f"[bold]Paper ID:[/bold] {paper['paper_id']}")
                 console.print(f"[bold]Storage ID:[/bold] {paper['storage_id']}")
+                if paper.get("zotero_item_key"):
+                    console.print(f"[bold]Zotero Key:[/bold] {paper['zotero_item_key']}")
                 console.print(f"[bold]State:[/bold] {paper['state']}")
                 console.print(f"[bold]FTS Indexed:[/bold] {fts_status}")
                 console.print(f"[bold]Graph Covered:[/bold] {graph_status}")
                 console.print(f"[bold]Title:[/bold] {paper['title']}")
                 console.print(f"[bold]Year:[/bold] {paper['year']}")
             else:
-                console.print(f"[red]未找到论文: {paper_id}[/red]")
+                console.print(f"[red]{not_found_msg}[/red]")
             return
 
         # 列出所有

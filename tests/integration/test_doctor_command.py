@@ -226,3 +226,57 @@ def test_doctor_reports_fts_missing_graph_coverage_and_duplicate_storage(tmp_pat
     assert check_library_consistency(tmp_path)[0] is True
     assert check_fts_index_coverage(tmp_path)[0] is True
     assert check_graph_coverage(tmp_path)[0] is True
+
+
+def test_doctor_detects_zotero_key_mismatch_and_duplicate_zotero_key(tmp_path):
+    from paperbase.core.chunker import generate_chunks, write_chunks_jsonl
+    from paperbase.core.manifest import create_manifest, save_manifest
+    from paperbase.core.search_engine import SearchEngine
+
+    for paper_id, sid, zkey in (
+        ("doi:10.1234/z1", "p_zotdoc00001", "ZOTDUP01"),
+        ("doi:10.1234/z2", "p_zotdoc00002", "ZOTONE02"),
+    ):
+        paths = PaperPaths(storage_id=sid, base_dir=tmp_path)
+        paths.create_directories()
+        md_text = f"---\ntitle: {paper_id}\n---\n\n# {paper_id}\n\nIndexed content.\n"
+        paths.paper_md.write_text(md_text, encoding="utf-8", newline="\n")
+        manifest = create_manifest(paper_id, sid)
+        manifest.zotero_item_key = zkey
+        save_manifest(manifest, paths.manifest_json)
+        write_chunks_jsonl(generate_chunks(md_text, paper_id), paths.chunks_jsonl)
+
+    registry_path = tmp_path / "registry" / "papers.db"
+    registry_path.parent.mkdir()
+    with PaperRegistry(registry_path) as registry:
+        registry.register_paper(
+            paper_id="doi:10.1234/z1",
+            storage_id="p_zotdoc00001",
+            state=PaperState.NORMALIZED,
+            title="Z1",
+            zotero_item_key="ZOTDUP01",
+        )
+        registry.register_paper(
+            paper_id="doi:10.1234/z2",
+            storage_id="p_zotdoc00002",
+            state=PaperState.NORMALIZED,
+            title="Z2",
+            zotero_item_key="ZOTDUP01",
+        )
+
+    with SearchEngine(tmp_path / "index" / "fts.db", tmp_path / "library" / "papers") as engine:
+        engine.build_index()
+
+    graph_dir = tmp_path / "graph"
+    graph_dir.mkdir()
+    (graph_dir / "graph.json").write_text('{"nodes": [], "links": []}', encoding="utf-8")
+
+    runner = CliRunner()
+    bad = runner.invoke(main, ["--base-dir", str(tmp_path), "doctor"])
+    assert bad.exit_code == 1
+    assert "Duplicate zotero_item_key: 1" in bad.output
+    assert "Zotero key mismatch: 1" in bad.output
+
+    assert runner.invoke(main, ["--base-dir", str(tmp_path), "sync", "--yes"]).exit_code == 0
+    fixed = runner.invoke(main, ["--base-dir", str(tmp_path), "doctor"])
+    assert fixed.exit_code == 0, fixed.output

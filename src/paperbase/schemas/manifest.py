@@ -127,6 +127,7 @@ class ManifestSchema(BaseModel):
     canonical_md: CanonicalMD | None = None
     pipeline: PipelineInfo | None = None
     graph: GraphInfo | None = None
+    zotero_item_key: str | None = None
 
     created_at: str | None = None
     updated_at: str | None = None

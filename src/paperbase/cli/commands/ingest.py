@@ -134,6 +134,7 @@ def _save_incomplete_local_pdf_manifest(
     *,
     converter: str = "markitdown",
     converter_version: str = "0.0.1",
+    zotero_item_key: str | None = None,
 ) -> None:
     """保存未采用 PDF 转换的可恢复状态。"""
     if paths.manifest_json.exists():
@@ -146,6 +147,8 @@ def _save_incomplete_local_pdf_manifest(
         acquired_at = manifest.source_pdf.acquired_at
 
     manifest.state = state
+    if zotero_item_key is not None:
+        manifest.zotero_item_key = zotero_item_key
     manifest.source_pdf = SourcePDF(
         path="./source/source.pdf",
         sha256=pdf_sha256,
@@ -171,6 +174,7 @@ def _passesCanonicalAdoptionGate(  # noqa: N802
     *,
     converter: str = "markitdown",
     converter_version: str = "0.0.1",
+    zotero_item_key: str | None = None,
 ) -> CanonicalAdoptionCheck | None:
     """Validate a Canonical candidate before any final adoption writes."""
     try:
@@ -189,6 +193,7 @@ def _passesCanonicalAdoptionGate(  # noqa: N802
             PaperState.NEEDS_REVIEW,
             converter=converter,
             converter_version=converter_version,
+            zotero_item_key=zotero_item_key,
         )
         console.print("[red]❌ Canonical 采用前门禁失败[/red]")
         console.print(f"   error: {exc.code}")
@@ -206,6 +211,8 @@ def _prepare_pdf_canonical(
     paper_metadata: PaperMetadata,
     candidate_md: str,
     minimum_body_chars: int,
+    *,
+    zotero_item_key: str | None = None,
 ) -> str | None:
     canonical_md = generate_canonical_markdown(
         paper_metadata.model_dump(mode="json", exclude_none=True), candidate_md
@@ -223,6 +230,7 @@ def _prepare_pdf_canonical(
         minimum_body_chars,
         converter=converter_name,
         converter_version=converter_version,
+        zotero_item_key=zotero_item_key,
     )
     if check is None:
         return None
@@ -342,6 +350,8 @@ def _candidateFromConversionOutcome(  # noqa: N802
     storage_id: str,
     pdf_sha256: str,
     conversion_outcome: PdfConversionOutcome,
+    *,
+    zotero_item_key: str | None = None,
 ) -> str | None:
     """Apply the shared conversion quality gate and return only adoptable Markdown."""
     if isinstance(conversion_outcome, AgentActionRequiredOutcome):
@@ -351,6 +361,7 @@ def _candidateFromConversionOutcome(  # noqa: N802
             storage_id,
             pdf_sha256,
             PaperState.BLOCKED,
+            zotero_item_key=zotero_item_key,
         )
         task_package = conversion_outcome.task_package.resolve()
         console.print("[yellow]⚠ PDF 视觉转换等待 Agent Host 继续[/yellow]")
@@ -365,6 +376,7 @@ def _candidateFromConversionOutcome(  # noqa: N802
             storage_id,
             pdf_sha256,
             PaperState.NEEDS_REVIEW,
+            zotero_item_key=zotero_item_key,
         )
         console.print("[yellow]⚠ PDF 转换存在待确认警告，未自动采用[/yellow]")
         for warning in conversion_outcome.warnings:
@@ -378,6 +390,7 @@ def _candidateFromConversionOutcome(  # noqa: N802
             storage_id,
             pdf_sha256,
             _stateForConversionFailure(conversion_outcome.error.code),
+            zotero_item_key=zotero_item_key,
         )
         console.print("[red]❌ PDF 转换未完成[/red]")
         console.print(
@@ -398,6 +411,7 @@ def _candidateFromConversionOutcome(  # noqa: N802
             storage_id,
             pdf_sha256,
             PaperState.NEEDS_REVIEW,
+            zotero_item_key=zotero_item_key,
         )
         console.print("[red]❌ PDF 转换资产未通过采用校验[/red]")
         console.print(f"   原因: {exc}")
@@ -476,7 +490,15 @@ def _create_zotero_adapter(ctx):
         raise click.Abort()
 
 
-def _create_paper_from_metadata(base_dir, metadata_dict, paper_id, storage_id, source_provider):
+def _create_paper_from_metadata(
+    base_dir,
+    metadata_dict,
+    paper_id,
+    storage_id,
+    source_provider,
+    *,
+    zotero_item_key: str | None = None,
+):
     """从元数据创建论文（无 PDF 场景）
 
     Args:
@@ -540,6 +562,7 @@ def _create_paper_from_metadata(base_dir, metadata_dict, paper_id, storage_id, s
         doi=metadata_dict.get("doi"),
         converter=source_provider,
         converter_version="0.6.0" if source_provider == "zotero" else "unknown",
+        zotero_item_key=zotero_item_key,
     )
     return paths
 
@@ -921,6 +944,15 @@ def _ingest_from_zotero(
                         console.print(f"   标题: {existing.get('title', 'N/A')}")
                         console.print("[dim]跳过此论文[/dim]")
                         return "skipped"
+
+                # 检查 Zotero item key 重复
+                existing = registry.find_by_zotero_key(item.key)
+                if isinstance(existing, dict):
+                    console.print("[yellow]⚠️  论文已存在（Zotero 条目重复）[/yellow]")
+                    console.print(f"   Paper ID: {existing['paper_id']}")
+                    console.print(f"   标题: {existing.get('title', 'N/A')}")
+                    console.print("[dim]跳过此论文[/dim]")
+                    return "skipped"
         # Step 5: 如果有 PDF，走完整 PDF 导入流程
         if pdf_path and pdf_path.exists():
             console.print("[yellow]5. 使用完整 PDF 导入流程...[/yellow]")
@@ -968,6 +1000,7 @@ def _ingest_from_zotero(
                         storage_id,
                         pdf_sha256,
                         PaperState.FAILED_PERMANENT,
+                        zotero_item_key=item.key,
                     )
                     console.print("[red]❌ PDF 转换质量门初始化失败[/red]")
                     console.print(f"   原因: {exc}")
@@ -980,6 +1013,7 @@ def _ingest_from_zotero(
                     storage_id,
                     pdf_sha256,
                     conversion_outcome,
+                    zotero_item_key=item.key,
                 )
                 if candidate_md is None:
                     return "incomplete"
@@ -1010,6 +1044,7 @@ def _ingest_from_zotero(
                 canonical_md = _prepare_pdf_canonical(
                     console, paths, paper_id, storage_id, pdf_sha256,
                     paper_metadata, candidate_md, minimum_body_chars,
+                    zotero_item_key=item.key,
                 )
                 if canonical_md is None:
                     return "incomplete"
@@ -1031,6 +1066,7 @@ def _ingest_from_zotero(
                         sha256=pdf_sha256,
                         acquired_at=paper_metadata.provenance.ingested_at,
                     ),
+                    zotero_item_key=item.key,
                 )
 
             except Exception as e:
@@ -1074,6 +1110,7 @@ def _ingest_from_zotero(
             paper_id=paper_id,
             storage_id=storage_id,
             source_provider="zotero",
+            zotero_item_key=item.key,
         )
 
         console.print("\n[green]✓ 论文元数据已保存到知识库[/green]")
@@ -1127,6 +1164,7 @@ def _ingest_zotero_recent(
         # 逐个导入（每篇传入 no_graph=True）
         success_count = 0
         skip_count = 0
+        incomplete_count = 0
         failed_count = 0
 
         with _batch_ingest_flags(ctx, _defer_fts=True):
@@ -1150,6 +1188,8 @@ def _ingest_zotero_recent(
                         success_count += 1
                     elif result == "skipped":
                         skip_count += 1
+                    elif result == "incomplete":
+                        incomplete_count += 1
                     else:
                         failed_count += 1
                 except Exception as e:
@@ -1163,6 +1203,7 @@ def _ingest_zotero_recent(
         console.print("[cyan]批量导入完成[/cyan]")
         console.print(f"  成功: {success_count} 篇")
         console.print(f"  跳过: {skip_count} 篇（已存在）")
+        console.print(f"  未完成: {incomplete_count} 篇")
         console.print(f"  失败: {failed_count} 篇")
 
         _finalize_batch_post_ingest(

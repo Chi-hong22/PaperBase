@@ -1,5 +1,9 @@
-import pytest
+import sqlite3
+from contextlib import closing
 from pathlib import Path
+
+import pytest
+
 from paperbase.core.registry import PaperRegistry
 from paperbase.schemas.manifest import PaperState
 
@@ -81,3 +85,62 @@ def test_list_papers_by_state(registry):
     ready_papers = registry.list_papers(state=PaperState.READY)
     assert len(ready_papers) == 1
     assert ready_papers[0]["paper_id"] == "doi:10.1234/test1"
+
+
+def test_registry_upgrades_legacy_table_and_preserves_zotero_item_key(tmp_path):
+    """旧库缺少 zotero_item_key 列时自动平滑升级，支持按 key 反查且默认不覆盖旧值。"""
+    db_path = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("""
+            CREATE TABLE papers (
+                paper_id TEXT PRIMARY KEY,
+                storage_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                title TEXT,
+                authors TEXT,
+                year INTEGER,
+                doi TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute(
+            "INSERT INTO papers (paper_id, storage_id, state, title, authors, year) VALUES (?, ?, ?, ?, ?, ?)",
+            ("doi:10.1234/old", "p_old001", "normalized", "Legacy Paper", "[]", 2024),
+        )
+        conn.commit()
+
+    with PaperRegistry(db_path) as reg:
+        legacy = reg.get_paper("doi:10.1234/old")
+        assert legacy is not None
+        assert legacy["zotero_item_key"] is None
+
+        reg.register_paper(
+            paper_id="doi:10.1234/zot",
+            storage_id="p_zot001",
+            state=PaperState.NORMALIZED,
+            title="Zotero Paper",
+            authors=["Ada Lovelace"],
+            year=2025,
+            zotero_item_key="ZOT12345",
+        )
+        found = reg.find_by_zotero_key("ZOT12345")
+        assert found is not None
+        assert found["paper_id"] == "doi:10.1234/zot"
+
+        reg.register_paper(
+            paper_id="doi:10.1234/zot",
+            storage_id="p_zot001",
+            state=PaperState.READY,
+            title="Zotero Paper Updated",
+            authors=["Ada Lovelace"],
+            year=2025,
+        )
+        preserved = reg.find_by_zotero_key("ZOT12345")
+        assert preserved is not None
+        assert preserved["title"] == "Zotero Paper Updated"
+        assert preserved["state"] == "ready"
+
+        reg.update_zotero_item_key("doi:10.1234/zot", "ZOT99999")
+        assert reg.find_by_zotero_key("ZOT12345") is None
+        assert reg.find_by_zotero_key("ZOT99999")["paper_id"] == "doi:10.1234/zot"

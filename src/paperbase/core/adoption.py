@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from paperbase.core.chunker import generate_chunks, write_chunks_jsonl
-from paperbase.core.manifest import create_manifest, save_manifest
+from paperbase.core.manifest import create_manifest, load_manifest, save_manifest
 from paperbase.core.paths import PaperPaths
 from paperbase.core.registry import PaperRegistry
 from paperbase.schemas.manifest import (
@@ -34,8 +34,11 @@ def persist_canonical_paper(
     source_pdf: SourcePDF | None = None,
     source_artifacts: list[SourceArtifact] | None = None,
     state: PaperState = PaperState.NORMALIZED,
+    zotero_item_key: str | None = None,
 ) -> ManifestSchema:
     paths.create_directories()
+    if zotero_item_key is None and paths.manifest_json.exists():
+        zotero_item_key = load_manifest(paths.manifest_json).zotero_item_key
     normalized_md = normalize_lf(canonical_md)
     paths.paper_md.write_text(normalized_md, encoding="utf-8", newline="\n")
     canonical_sha256 = sha256_text_lf(normalized_md)
@@ -46,6 +49,7 @@ def persist_canonical_paper(
 
     manifest = create_manifest(paper_id, storage_id)
     manifest.state = state
+    manifest.zotero_item_key = zotero_item_key
     manifest.source_pdf = source_pdf
     manifest.canonical_md = CanonicalMD(
         path=f"../{storage_id}.md",
@@ -72,6 +76,7 @@ def persist_canonical_paper(
             authors=authors,
             year=year,
             doi=doi,
+            zotero_item_key=zotero_item_key,
         )
 
     return manifest

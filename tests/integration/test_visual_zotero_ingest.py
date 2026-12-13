@@ -26,6 +26,7 @@ from paperbase.core.pdf_conversion import (
     PdfConversionError,
     ReadyConversionOutcome,
 )
+from paperbase.core.registry import PaperRegistry
 from paperbase.core.search_engine import SearchEngine
 from paperbase.schemas.manifest import PaperState
 from paperbase.utils.markdown import parse_frontmatter
@@ -341,12 +342,13 @@ def test_zotero_metadata_only_never_enters_visual_progress(monkeypatch, tmp_path
 
     assert result.exit_code == 0, result.output
     assert _paths(base_dir, item).paper_md.exists()
+    assert load_manifest(_paths(base_dir, item).manifest_json).zotero_item_key == item.key
     progress.assert_not_called()
     cleanup.assert_not_called()
 
 
-def test_zotero_recent_forwards_accept_flag_and_counts_incomplete_as_failure(monkeypatch, tmp_path):
-    """recent 将用户 flag 传给单篇导入，incomplete 不能误计入成功数。"""
+def test_zotero_recent_forwards_accept_flag_and_counts_incomplete_separately(monkeypatch, tmp_path):
+    """recent 将用户 flag 传给单篇导入，incomplete 单列统计、不计入失败。"""
     first_item = _item("recent-one")
     second_item = _item("recent-two")
     adapter = Mock()
@@ -399,7 +401,8 @@ def test_zotero_recent_forwards_accept_flag_and_counts_incomplete_as_failure(mon
         (second_item.key, True, False, True, "remote", False),
     ]
     assert "成功: 0 篇" in result.output
-    assert "失败: 2 篇" in result.output
+    assert "未完成: 2 篇" in result.output
+    assert "失败: 0 篇" in result.output
 
 
 PNG_BYTES = bytes.fromhex(
@@ -573,7 +576,10 @@ def test_zotero_pdf_remote_parser_upload_and_zotero_metadata(monkeypatch, tmp_pa
         canonical = paths.paper_md.read_text(encoding="utf-8")
         frontmatter, _ = parse_frontmatter(canonical)
         assert manifest.state == PaperState.NORMALIZED
+        assert manifest.zotero_item_key == item.key
         assert manifest.pipeline.converter == "zotero+oxr:primary"
+        with PaperRegistry(base_dir / "registry" / "papers.db") as registry:
+            assert registry.find_by_zotero_key(item.key)["storage_id"] == paths.storage_id
         assert manifest.pipeline.converter_version == "unknown"
         assert frontmatter["provenance"]["converter"] == {
             "name": "zotero+oxr:primary",
@@ -915,6 +921,7 @@ def test_zotero_remote_canonical_gate_failure_records_actual_converter_in_manife
         paths = _paths(base_dir, item)
         manifest = load_manifest(paths.manifest_json)
         assert manifest.state == PaperState.NEEDS_REVIEW
+        assert manifest.zotero_item_key == item.key
         assert manifest.pipeline.converter == "zotero+oxr:primary"
         assert manifest.pipeline.converter_version == "unknown"
         assert (paths.paper_dir / ".remote-candidate.json").is_file()
@@ -1102,6 +1109,7 @@ def test_zotero_recent_remote_end_to_end_mixes_pdf_and_metadata_and_indexes_fts(
         assert result.exit_code == 0, result.output
         assert len(service.requests) == 1
         assert "成功: 2 篇" in result.output
+        assert "未完成: 0 篇" in result.output
         assert "失败: 0 篇" in result.output
         assert load_config(config_path).conversion.pdf.parser == "local"
 
@@ -1110,8 +1118,10 @@ def test_zotero_recent_remote_end_to_end_mixes_pdf_and_metadata_and_indexes_fts(
         pdf_manifest = load_manifest(pdf_paths.manifest_json)
         meta_manifest = load_manifest(meta_paths.manifest_json)
         assert pdf_manifest.state == PaperState.NORMALIZED
+        assert pdf_manifest.zotero_item_key == pdf_item.key
         assert pdf_manifest.pipeline.converter == "zotero+oxr:primary"
         assert meta_manifest.state == PaperState.NORMALIZED
+        assert meta_manifest.zotero_item_key == meta_item.key
         assert meta_manifest.pipeline.converter == "zotero"
 
         pdf_canonical = pdf_paths.paper_md.read_text(encoding="utf-8")
@@ -1124,5 +1134,63 @@ def test_zotero_recent_remote_end_to_end_mixes_pdf_and_metadata_and_indexes_fts(
         indexed_ids = SearchEngine.list_indexed_paper_ids(base_dir / "index" / "fts.db")
         assert normalize_paper_id(pdf_item.doi) in indexed_ids
         assert normalize_paper_id(meta_item.doi) in indexed_ids
+        with PaperRegistry(base_dir / "registry" / "papers.db") as registry:
+            assert registry.find_by_zotero_key(pdf_item.key)["storage_id"] == pdf_paths.storage_id
+            assert registry.find_by_zotero_key(meta_item.key)["storage_id"] == meta_paths.storage_id
+    finally:
+        service.close()
+
+
+def test_zotero_re_review_refreshes_existing_doi_paper_and_keeps_identity_and_zotero_key(
+    monkeypatch, tmp_path
+):
+    """DOI 论文通过 --zotero-key --re-review 原位刷新附件后，paper_id/storage_id 不变且保留 zotero_item_key。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        item = replace(_item("inplace-refresh"), title="Zotero In-Place Refresh")
+        _write_conversion_config(
+            base_dir,
+            parser="remote",
+            visual_mode="off",
+            providers=[_provider(service.base_url)],
+        )
+        source_pdf = tmp_path / f"{item.key}.pdf"
+        source_pdf.write_bytes(PDF_BYTES)
+        _install_pdf_file(monkeypatch, item, source_pdf)
+
+        first = _invoke_key(base_dir, item, "--no-graph")
+        assert first.exit_code == 0, first.output
+        paths = _paths(base_dir, item)
+        original_manifest = load_manifest(paths.manifest_json)
+        assert original_manifest.zotero_item_key == item.key
+
+        source_pdf.write_bytes(PDF_BYTES + b"-v2")
+        service.response = {
+            "code": 0,
+            "data": {
+                "result": {
+                    "outputs": {
+                        "markdown": "# Refreshed\n\n" + ("Refreshed PDF attachment content. " * 40),
+                        "json": {"pages": [{"page_num": 1, "blocks": []}]},
+                    }
+                }
+            },
+        }
+
+        refreshed = _invoke_key(base_dir, item, "--re-review", "--no-graph")
+        assert refreshed.exit_code == 0, refreshed.output
+        assert len(service.requests) == 2
+
+        new_manifest = load_manifest(paths.manifest_json)
+        assert new_manifest.paper_id == original_manifest.paper_id
+        assert new_manifest.storage_id == original_manifest.storage_id
+        assert new_manifest.zotero_item_key == item.key
+        assert "Refreshed PDF attachment content." in paths.paper_md.read_text(encoding="utf-8")
+        with PaperRegistry(base_dir / "registry" / "papers.db") as registry:
+            found = registry.find_by_zotero_key(item.key)
+            assert found is not None
+            assert found["paper_id"] == original_manifest.paper_id
+            assert found["storage_id"] == original_manifest.storage_id
     finally:
         service.close()
