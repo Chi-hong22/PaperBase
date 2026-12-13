@@ -3,9 +3,7 @@
 从 Markdown 文本中提取结构化引用信息
 """
 
-import json
 import re
-from pathlib import Path
 from typing import Dict, List
 
 # 引用条目必须以 [数字] 编号开头（如 [1]、[2]），作者-年份式条目不受支持
@@ -54,7 +52,7 @@ def count_unnumbered_reference_lines(markdown: str) -> int | None:
     """
     统计 References 段落中未以 [n] 编号开头的非空行数（最小诊断信息）。
 
-    仅供 references_unparseable 错误指路使用：本解析器只支持 [1]..[n] 连续编号条目，
+    本解析器支持 [1]..[n] 连续编号条目，
     不解析作者-年份式（APA）条目。返回 None 表示未定位到 References 段落。
 
     Args:
@@ -254,19 +252,3 @@ def _parse_single_reference(ref_text: str, paper_id: str, position: int) -> Dict
     }
 
     return reference
-
-
-def write_references_jsonl(references: List[Dict[str, any]], output_path: Path) -> None:
-    """
-    将引用写入 JSONL 文件
-
-    Args:
-        references: 引用列表
-        output_path: 输出文件路径
-    """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        for reference in references:
-            json_line = json.dumps(reference, ensure_ascii=False)
-            f.write(json_line + "\n")

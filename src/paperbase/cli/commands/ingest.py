@@ -3,6 +3,7 @@
 import os
 import shutil
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
@@ -13,15 +14,16 @@ from paperbase.adapters.paper_fetch_adapter import PaperFetchAdapter, PaperFetch
 from paperbase.adapters.pdf_extractor import extract_pdf_metadata
 from paperbase.config.loader import load_config
 from paperbase.config.models import PdfConversionConfig
+from paperbase.core.adoption import persist_canonical_paper
 from paperbase.core.canonical_adoption_gate import (
+    CanonicalAdoptionCheck,
     CanonicalAdoptionGateError,
     validateCanonicalAdoption,
 )
-from paperbase.core.chunker import generate_chunks, write_chunks_jsonl
 from paperbase.core.identity import generate_storage_id, normalize_paper_id
 from paperbase.core.manifest import create_manifest, load_manifest, save_manifest
 from paperbase.core.normalizer import normalize_paper
-from paperbase.core.online_ingest import ingest_fetched_paper
+from paperbase.core.online_ingest import PaperAlreadyExistsError, ingest_fetched_paper
 from paperbase.core.paths import PaperPaths
 from paperbase.core.pdf_conversion import (
     AgentActionRequiredOutcome,
@@ -31,13 +33,13 @@ from paperbase.core.pdf_conversion import (
     ReadyConversionOutcome,
     progressPdfConversion,
 )
-from paperbase.core.remote_pdf_candidate import clearRemoteCandidate
 from paperbase.core.registry import PaperRegistry
+from paperbase.core.remote_pdf_candidate import clearRemoteCandidate
 from paperbase.core.visual_adoption import cleanupReadyVisualRuns
 from paperbase.core.visual_repair_run import isPathReparsePoint
-from paperbase.schemas.manifest import CanonicalMD, PaperState, PipelineInfo, SourcePDF
-from paperbase.schemas.paper import PaperIdentifiers
-from paperbase.utils.hash import sha256_file, sha256_string
+from paperbase.schemas.manifest import PaperState, PipelineInfo, SourcePDF
+from paperbase.schemas.paper import PaperIdentifiers, PaperMetadata
+from paperbase.utils.hash import normalize_lf, sha256_file
 from paperbase.utils.markdown import generate_canonical_markdown
 from paperbase.utils.timestamp import now_iso8601
 
@@ -60,6 +62,67 @@ def _print_agent_graph_handoff(console: Console) -> None:
     console.print("   在本机 library/papers 目录下运行：/graphify . --update --no-viz")
     console.print("   语义 Agent 必须调用 subagents 并行处理 Canonical Markdown")
     console.print("   paperbase graph adopt")
+
+
+def _rebuild_fts_index(base_dir: Path, console: Console) -> bool:
+    console.print("[yellow]更新全文检索索引...[/yellow]")
+    try:
+        from paperbase.core.search_engine import SearchEngine
+
+        with SearchEngine(base_dir / "index" / "fts.db", base_dir / "library" / "papers") as engine:
+            engine.build_index()
+    except Exception as exc:
+        console.print(f"[yellow]⚠ 索引更新失败: {exc}[/yellow]")
+        console.print("   可稍后手动运行: [cyan]paperbase index[/cyan]")
+        return False
+    console.print("[green]✓ 全文检索索引更新完成[/green]")
+    return True
+
+
+def _update_ingest_graph(ctx, console: Console, *, no_graph: bool, headless_graph: bool) -> None:
+    if no_graph:
+        console.print("[dim]跳过语义图谱更新（--no-graph）[/dim]")
+    elif headless_graph:
+        console.print("[yellow]更新知识图谱...[/yellow]")
+        try:
+            from paperbase.cli.commands.graph import update as graph_update
+
+            ctx.invoke(graph_update, force=False)
+        except Exception as exc:
+            console.print(f"[yellow]⚠ 知识图谱更新失败: {exc}[/yellow]")
+            console.print("   可稍后手动运行: [cyan]paperbase graph update[/cyan]")
+    else:
+        _print_agent_graph_handoff(console)
+
+
+def _run_post_ingest_updates(
+    ctx, console: Console, base_dir: Path, *, no_graph: bool, headless_graph: bool
+) -> bool:
+    index_ready = bool(ctx.obj.get("_defer_fts")) or _rebuild_fts_index(base_dir, console)
+    _update_ingest_graph(ctx, console, no_graph=no_graph, headless_graph=headless_graph)
+    return index_ready
+
+
+def _finalize_batch_post_ingest(
+    ctx, console: Console, base_dir: Path, *, success_count: int, no_graph: bool, headless_graph: bool
+) -> None:
+    if success_count > 0:
+        _rebuild_fts_index(base_dir, console)
+        _update_ingest_graph(ctx, console, no_graph=no_graph, headless_graph=headless_graph)
+
+
+@contextmanager
+def _batch_ingest_flags(ctx, **flags: bool):
+    previous = {key: ctx.obj[key] for key in flags if key in ctx.obj}
+    ctx.obj.update(flags)
+    try:
+        yield
+    finally:
+        for key in flags:
+            if key in previous:
+                ctx.obj[key] = previous[key]
+            else:
+                ctx.obj.pop(key)
 
 
 def _save_incomplete_local_pdf_manifest(
@@ -102,10 +165,10 @@ def _passesCanonicalAdoptionGate(  # noqa: N802
     pdf_sha256: str,
     canonical_md: str,
     minimum_body_chars: int,
-) -> bool:
+) -> CanonicalAdoptionCheck | None:
     """Validate a Canonical candidate before any final adoption writes."""
     try:
-        validateCanonicalAdoption(
+        return validateCanonicalAdoption(
             canonical_md,
             expected_paper_id=paper_id,
             expected_storage_id=storage_id,
@@ -123,8 +186,34 @@ def _passesCanonicalAdoptionGate(  # noqa: N802
         console.print(f"   error: {exc.code}")
         console.print(f"   reason: {exc.reason}")
         console.print(f"   message: {exc.message}")
-        return False
-    return True
+        return None
+
+
+def _prepare_pdf_canonical(
+    console: Console,
+    paths: PaperPaths,
+    paper_id: str,
+    storage_id: str,
+    pdf_sha256: str,
+    paper_metadata: PaperMetadata,
+    candidate_md: str,
+    minimum_body_chars: int,
+) -> str | None:
+    canonical_md = generate_canonical_markdown(
+        paper_metadata.model_dump(mode="json", exclude_none=True), candidate_md
+    )
+    check = _passesCanonicalAdoptionGate(
+        console, paths, paper_id, storage_id, pdf_sha256, canonical_md, minimum_body_chars
+    )
+    if check is None:
+        return None
+    if not check.references_parsed:
+        console.print("参考文献格式无法按 [1]..[n] 解析，已保留原文并采用论文。", markup=False)
+        paper_metadata.quality.references_parsed = False
+        canonical_md = generate_canonical_markdown(
+            paper_metadata.model_dump(mode="json", exclude_none=True), candidate_md
+        )
+    return canonical_md
 
 
 def _validateReadyAssets(  # noqa: N802
@@ -294,7 +383,7 @@ def _candidateFromConversionOutcome(  # noqa: N802
         console.print("[red]❌ PDF 转换资产未通过采用校验[/red]")
         console.print(f"   原因: {exc}")
         return None
-    return conversion_outcome.markdown
+    return normalize_lf(conversion_outcome.markdown)
 
 
 def _cleanupVisualRunsAfterAdoption(  # noqa: N802
@@ -368,7 +457,7 @@ def _create_zotero_adapter(ctx):
         raise click.Abort()
 
 
-def _create_paper_from_metadata(base_dir, metadata_dict, paper_id, storage_id, source_provider, no_graph):
+def _create_paper_from_metadata(base_dir, metadata_dict, paper_id, storage_id, source_provider):
     """从元数据创建论文（无 PDF 场景）
 
     Args:
@@ -377,13 +466,10 @@ def _create_paper_from_metadata(base_dir, metadata_dict, paper_id, storage_id, s
         paper_id: 论文 ID
         storage_id: 存储 ID
         source_provider: 来源标识（如 "zotero"）
-        no_graph: 是否跳过图谱更新
 
     Returns:
         PaperPaths 对象
     """
-    console = Console()
-
     # Create markdown from metadata
     authors_str = ", ".join(metadata_dict.get("authors", ["Unknown"]))
     abstract = metadata_dict.get("abstract", "No abstract available.")
@@ -419,64 +505,23 @@ def _create_paper_from_metadata(base_dir, metadata_dict, paper_id, storage_id, s
             arxiv=metadata_dict.get("arxiv"),
         )
 
-    # Create directory structure
     paths = PaperPaths(storage_id=storage_id, base_dir=base_dir)
-    paths.create_directories()
-
-    # Generate canonical markdown
-    metadata_dict_full = paper_metadata.model_dump(mode="json", exclude_none=True)
-    canonical_md = generate_canonical_markdown(metadata_dict_full, candidate_md)
-    paths.paper_md.write_text(canonical_md, encoding="utf-8")
-    canonical_sha256 = sha256_string(canonical_md)
-
-    # Generate chunks
-    chunks = generate_chunks(canonical_md, paper_id)
-    if chunks:
-        write_chunks_jsonl(chunks, paths.chunks_jsonl)
-
-    # Save manifest
-    manifest = create_manifest(paper_id, storage_id)
-    manifest.state = PaperState.NORMALIZED
-    manifest.canonical_md = CanonicalMD(
-        path=f"../{storage_id}.md",
-        sha256=canonical_sha256,
-        schema_version="1.0"
+    canonical_md = generate_canonical_markdown(
+        paper_metadata.model_dump(mode="json", exclude_none=True), candidate_md
     )
-    manifest.pipeline = PipelineInfo(
-        converter=source_provider,
-        converter_version="0.6.0" if source_provider == "zotero" else "unknown",
-        normalizer_version="1.0.0"
-    )
-    save_manifest(manifest, paths.manifest_json)
-
-    # Register
-    registry_path = base_dir / "registry" / "papers.db"
-    registry_path.parent.mkdir(exist_ok=True)
-    registry = PaperRegistry(registry_path)
-    registry.register_paper(
+    persist_canonical_paper(
+        base_dir=base_dir,
+        paths=paths,
         paper_id=paper_id,
         storage_id=storage_id,
-        state=PaperState.NORMALIZED,
+        canonical_md=canonical_md,
         title=paper_metadata.title,
-        authors=[a.name for a in paper_metadata.authors],
+        authors=[author.name for author in paper_metadata.authors],
         year=paper_metadata.year,
-        doi=metadata_dict.get("doi")
+        doi=metadata_dict.get("doi"),
+        converter=source_provider,
+        converter_version="0.6.0" if source_provider == "zotero" else "unknown",
     )
-    registry.close()
-
-    # Update index if needed
-    if not no_graph:
-        console.print("\n[yellow]更新全文检索索引...[/yellow]")
-        try:
-            from paperbase.core.search_engine import SearchEngine
-            index_path = base_dir / "index" / "fts.db"
-            library_path = base_dir / "library" / "papers"
-            with SearchEngine(index_path, library_path) as engine:
-                engine.build_index()
-            console.print("[green]✓ 索引更新完成[/green]")
-        except Exception as e:
-            console.print(f"[yellow]⚠ 索引更新失败: {e}[/yellow]")
-
     return paths
 
 
@@ -530,37 +575,18 @@ def _ingest_online(
         console.print(f"[red]{exc}[/red]")
         raise click.Abort() from exc
 
-    result = ingest_fetched_paper(base_dir=base_dir, fetched=fetched)
+    try:
+        result = ingest_fetched_paper(base_dir=base_dir, fetched=fetched)
+    except PaperAlreadyExistsError as exc:
+        if not ctx.obj.get("_in_batch"):
+            raise
+        console.print(f"[yellow]跳过已存在的论文: {exc}[/yellow]")
+        return "skipped"
+
     console.print("[green]✓ 论文已成功添加到知识库[/green]")
     console.print(f"论文标识: {result.paper_id}")
-
-    if not no_graph:
-        console.print("[yellow]更新全文检索索引...[/yellow]")
-        try:
-            from paperbase.core.search_engine import SearchEngine
-            index_path = base_dir / "index" / "fts.db"
-            library_path = base_dir / "library" / "papers"
-            with SearchEngine(index_path, library_path) as engine:
-                engine.build_index()
-            console.print("[green]✓ 索引更新完成[/green]")
-        except Exception as e:
-            console.print(f"[yellow]⚠ 索引更新失败: {e}[/yellow]")
-            console.print("   可稍后手动运行: [cyan]paperbase index[/cyan]")
-
-    if headless_graph:
-        console.print("[yellow]更新知识图谱...[/yellow]")
-        try:
-            from paperbase.cli.commands.graph import update as graph_update
-            ctx.invoke(graph_update, force=False)
-        except Exception as e:
-            console.print(f"[yellow]⚠ 知识图谱更新失败: {e}[/yellow]")
-            console.print("   可稍后手动运行: [cyan]paperbase graph update[/cyan]")
-    elif no_graph:
-        console.print("[dim]跳过语义图谱更新（--no-graph）[/dim]")
-    else:
-        _print_agent_graph_handoff(console)
-
-    return result
+    _run_post_ingest_updates(ctx, console, base_dir, no_graph=no_graph, headless_graph=headless_graph)
+    return "success"
 
 
 def _ingest_local_pdf(
@@ -613,10 +639,13 @@ def _ingest_local_pdf(
                 existing = registry.find_by_doi(metadata["doi"])
                 if existing:
                     registry.close()
-                    console.print(f"[yellow]⚠️  论文已存在（DOI 重复）[/yellow]")
+                    console.print("[yellow]⚠️  论文已存在（DOI 重复）[/yellow]")
                     console.print(f"   Paper ID: {existing['paper_id']}")
                     console.print(f"   标题: {existing.get('title', 'N/A')}")
                     console.print("[dim]提示：使用不同的 DOI 或删除已存在的论文[/dim]")
+                    if ctx.obj.get("_in_batch"):
+                        console.print("[dim]跳过此论文[/dim]")
+                        return "skipped"
                     raise click.Abort()
 
             # 检查标题重复（Fallback）
@@ -624,10 +653,13 @@ def _ingest_local_pdf(
                 existing = registry.find_by_title(metadata["title"])
                 if existing:
                     registry.close()
-                    console.print(f"[yellow]⚠️  论文可能已存在（标题相同）[/yellow]")
+                    console.print("[yellow]⚠️  论文可能已存在（标题相同）[/yellow]")
                     console.print(f"   Paper ID: {existing['paper_id']}")
                     console.print(f"   标题: {existing.get('title', 'N/A')}")
                     console.print("[dim]提示：如果确实是不同论文，请确保标题不同[/dim]")
+                    if ctx.obj.get("_in_batch"):
+                        console.print("[dim]跳过此论文[/dim]")
+                        return "skipped"
                     raise click.Abort()
 
             registry.close()
@@ -672,7 +704,7 @@ def _ingest_local_pdf(
             )
             console.print("[red]❌ PDF 转换质量门初始化失败[/red]")
             console.print(f"   原因: {exc}")
-            return
+            return "incomplete"
 
         candidate_md = _candidateFromConversionOutcome(
             console,
@@ -683,17 +715,18 @@ def _ingest_local_pdf(
             conversion_outcome,
         )
         if candidate_md is None:
-            return
+            return "incomplete"
         console.print(f"   长度: {len(candidate_md)} 字符")
 
         # Step 6: 整理论文信息
         console.print("[yellow]6. 整理论文信息...[/yellow]")
+        converter = getattr(conversion_outcome, "converter", None) or "markitdown"
         paper_metadata = normalize_paper(
             candidate_md=candidate_md,
             metadata=metadata,
             paper_id=paper_id,
             storage_id=storage_id,
-            source_provider=getattr(conversion_outcome, "converter", None) or "markitdown"
+            source_provider=converter,
         )
         converter_version = getattr(conversion_outcome, "converter_version", None)
         if converter_version is not None:
@@ -701,99 +734,38 @@ def _ingest_local_pdf(
 
         # Step 7: 生成标准格式文档
         console.print("[yellow]7. 生成标准格式文档...[/yellow]")
-        # 转换 PaperMetadata 为字典
-        metadata_dict = paper_metadata.model_dump(mode="json", exclude_none=True)
-        canonical_md = generate_canonical_markdown(metadata_dict, candidate_md)
-        if not _passesCanonicalAdoptionGate(
-            console,
-            paths,
-            paper_id,
-            storage_id,
-            pdf_sha256,
-            canonical_md,
-            minimum_body_chars,
-        ):
-            return
-        paths.paper_md.write_text(canonical_md, encoding="utf-8")
-        canonical_sha256 = sha256_string(canonical_md)
-
-        # Step 8: 生成文本分块
-        console.print("[yellow]8. 生成文本分块...[/yellow]")
-        chunks = generate_chunks(canonical_md, paper_id)
-        if chunks:
-            write_chunks_jsonl(chunks, paths.chunks_jsonl)
-            console.print(f"   ✓ 生成 {len(chunks)} 个文本块")
-
-        # Step 9: 保存元数据
-        console.print("[yellow]9. 保存元数据...[/yellow]")
-        manifest = create_manifest(paper_id, storage_id)
-        manifest.state = PaperState.NORMALIZED
-        manifest.source_pdf = SourcePDF(
-            path="./source/source.pdf",
-            sha256=pdf_sha256,
-            acquired_at=paper_metadata.provenance.ingested_at
+        canonical_md = _prepare_pdf_canonical(
+            console, paths, paper_id, storage_id, pdf_sha256,
+            paper_metadata, candidate_md, minimum_body_chars,
         )
-        manifest.canonical_md = CanonicalMD(
-            path=f"../{storage_id}.md",
-            sha256=canonical_sha256,
-            schema_version="1.0"
-        )
-        manifest.pipeline = PipelineInfo(
-            converter=getattr(conversion_outcome, "converter", None) or "markitdown",
-            converter_version=getattr(conversion_outcome, "converter_version", None) or "0.0.1",
-            normalizer_version="1.0.0"
-        )
-        save_manifest(manifest, paths.manifest_json)
+        if canonical_md is None:
+            return "incomplete"
 
-        # Step 10: 记录到知识库
-        console.print("[yellow]10. 记录到知识库...[/yellow]")
-        registry_path = base_dir / "registry" / "papers.db"
-        registry_path.parent.mkdir(exist_ok=True)
-        registry = PaperRegistry(registry_path)
-        registry.register_paper(
+        persist_canonical_paper(
+            base_dir=base_dir,
+            paths=paths,
             paper_id=paper_id,
             storage_id=storage_id,
-            state=PaperState.NORMALIZED,
+            canonical_md=canonical_md,
             title=paper_metadata.title,
-            authors=[a.name for a in paper_metadata.authors],
+            authors=[author.name for author in paper_metadata.authors],
             year=paper_metadata.year,
-            doi=metadata.get("doi")
+            doi=metadata.get("doi"),
+            converter=converter,
+            converter_version=converter_version or "0.0.1",
+            source_pdf=SourcePDF(
+                path="./source/source.pdf",
+                sha256=pdf_sha256,
+                acquired_at=paper_metadata.provenance.ingested_at,
+            ),
         )
-        registry.close()
 
-        console.print(f"\n[green]✓ 论文已保存到知识库[/green]")
+        console.print("\n[green]✓ 论文已保存到知识库[/green]")
         console.print(f"   路径: {paths.paper_dir}")
 
-        # Step 11: 更新全文检索索引和知识图谱（可选）
-        primary_adoption_succeeded = True
-        if not no_graph:
-            console.print("\n[yellow]11. 更新全文检索索引...[/yellow]")
-            try:
-                from paperbase.core.search_engine import SearchEngine
-                index_path = base_dir / "index" / "fts.db"
-                library_path = base_dir / "library" / "papers"
-                with SearchEngine(index_path, library_path) as engine:
-                    engine.build_index()
-                console.print("[green]   ✓ 全文检索索引更新完成[/green]")
-            except Exception as e:
-                primary_adoption_succeeded = False
-                console.print(f"[yellow]   ⚠ 索引更新失败: {e}[/yellow]")
-                console.print("   可稍后手动运行: [cyan]paperbase index[/cyan]")
-
-            if headless_graph:
-                console.print("\n[yellow]12. 更新知识图谱...[/yellow]")
-                try:
-                    from paperbase.cli.commands.graph import update as graph_update
-                    ctx.invoke(graph_update, force=False)
-                except Exception as e:
-                    console.print(f"[yellow]   ⚠ 知识图谱更新失败: {e}[/yellow]")
-                    console.print("   可稍后手动运行: [cyan]paperbase graph update[/cyan]")
-            else:
-                _print_agent_graph_handoff(console)
-        else:
-            console.print("\n[dim]跳过索引更新（--no-graph）[/dim]")
-            console.print("   稍后可运行: [cyan]paperbase index[/cyan] 和 [cyan]paperbase graph update[/cyan]")
-
+        primary_adoption_succeeded = _run_post_ingest_updates(
+            ctx, console, base_dir, no_graph=no_graph, headless_graph=headless_graph
+        )
         _cleanupVisualRunsAfterAdoption(
             console,
             paths,
@@ -802,8 +774,9 @@ def _ingest_local_pdf(
         )
 
         # 摄入流程完成
-        console.print(f"\n[green]✓ 摄入完成[/green]")
-        console.print(f"   论文已成功添加到知识库")
+        console.print("\n[green]✓ 摄入完成[/green]")
+        console.print("   论文已成功添加到知识库")
+        return "success"
 
     except Exception as e:
         console.print(f"\n[red]❌ 摄入失败: {e}[/red]")
@@ -828,7 +801,7 @@ def _ingest_from_zotero(
         no_graph: 是否跳过图谱更新
 
     Returns:
-        str: "success" 表示成功导入，"skipped" 表示已存在跳过
+        "success"、"skipped" 或 "incomplete"
     """
     console = Console()
     base_dir = ctx.obj["base_dir"]
@@ -916,7 +889,7 @@ def _ingest_from_zotero(
                 existing = registry.find_by_doi(merged_doi)
                 if existing:
                     registry.close()
-                    console.print(f"[yellow]⚠️  论文已存在（DOI 重复）[/yellow]")
+                    console.print("[yellow]⚠️  论文已存在（DOI 重复）[/yellow]")
                     console.print(f"   Paper ID: {existing['paper_id']}")
                     console.print(f"   标题: {existing.get('title', 'N/A')}")
                     console.print("[dim]跳过此论文[/dim]")
@@ -927,7 +900,7 @@ def _ingest_from_zotero(
                 existing = registry.find_by_title(item.title)
                 if existing:
                     registry.close()
-                    console.print(f"[yellow]⚠️  论文可能已存在（标题相同）[/yellow]")
+                    console.print("[yellow]⚠️  论文可能已存在（标题相同）[/yellow]")
                     console.print(f"   Paper ID: {existing['paper_id']}")
                     console.print(f"   标题: {existing.get('title', 'N/A')}")
                     console.print("[dim]跳过此论文[/dim]")
@@ -938,7 +911,6 @@ def _ingest_from_zotero(
         if pdf_path and pdf_path.exists():
             console.print("[yellow]5. 使用完整 PDF 导入流程...[/yellow]")
 
-            # 直接调用 _ingest_local_pdf 的核心逻辑
             try:
                 # 合并 Zotero 元数据和 PDF 元数据（Zotero 优先）
                 merged_metadata = {
@@ -1000,12 +972,14 @@ def _ingest_from_zotero(
                 console.print(f"      长度: {len(candidate_md)} 字符")
 
                 console.print("[yellow]   5.5. 整理论文信息...[/yellow]")
+                converter = getattr(conversion_outcome, "converter", None) or "markitdown"
+                source_provider = f"zotero+{converter}"
                 paper_metadata = normalize_paper(
                     candidate_md=candidate_md,
                     metadata=merged_metadata,
                     paper_id=paper_id,
                     storage_id=storage_id,
-                    source_provider=f"zotero+{getattr(conversion_outcome, 'converter', None) or 'markitdown'}"
+                    source_provider=source_provider,
                 )
                 converter_version = getattr(conversion_outcome, "converter_version", None)
                 if converter_version is not None:
@@ -1019,95 +993,38 @@ def _ingest_from_zotero(
                     )
 
                 console.print("[yellow]   5.6. 生成标准格式文档...[/yellow]")
-                metadata_dict = paper_metadata.model_dump(mode="json", exclude_none=True)
-                canonical_md = generate_canonical_markdown(metadata_dict, candidate_md)
-                if not _passesCanonicalAdoptionGate(
-                    console,
-                    paths,
-                    paper_id,
-                    storage_id,
-                    pdf_sha256,
-                    canonical_md,
-                    minimum_body_chars,
-                ):
+                canonical_md = _prepare_pdf_canonical(
+                    console, paths, paper_id, storage_id, pdf_sha256,
+                    paper_metadata, candidate_md, minimum_body_chars,
+                )
+                if canonical_md is None:
                     return "incomplete"
-                paths.paper_md.write_text(canonical_md, encoding="utf-8")
-                canonical_sha256 = sha256_string(canonical_md)
 
-                console.print("[yellow]   5.7. 生成文本分块...[/yellow]")
-                chunks = generate_chunks(canonical_md, paper_id)
-                if chunks:
-                    write_chunks_jsonl(chunks, paths.chunks_jsonl)
-                    console.print(f"      ✓ 生成 {len(chunks)} 个文本块")
-
-                console.print("[yellow]   5.8. 保存元数据...[/yellow]")
-                manifest = create_manifest(paper_id, storage_id)
-                manifest.state = PaperState.NORMALIZED
-                manifest.source_pdf = SourcePDF(
-                    path="./source/source.pdf",
-                    sha256=pdf_sha256,
-                    acquired_at=paper_metadata.provenance.ingested_at
-                )
-                manifest.canonical_md = CanonicalMD(
-                    path=f"../{storage_id}.md",
-                    sha256=canonical_sha256,
-                    schema_version="1.0"
-                )
-                manifest.pipeline = PipelineInfo(
-                    converter=f"zotero+{getattr(conversion_outcome, 'converter', None) or 'markitdown'}",
-                    converter_version=getattr(
-                        conversion_outcome,
-                        "converter_version",
-                        None,
-                    )
-                    or "0.6.0+markitdown-0.0.1",
-                    normalizer_version="1.0.0"
-                )
-                save_manifest(manifest, paths.manifest_json)
-
-                console.print("[yellow]   5.9. 记录到知识库...[/yellow]")
-                registry_path = base_dir / "registry" / "papers.db"
-                registry_path.parent.mkdir(exist_ok=True)
-                registry = PaperRegistry(registry_path)
-                registry.register_paper(
+                persist_canonical_paper(
+                    base_dir=base_dir,
+                    paths=paths,
                     paper_id=paper_id,
                     storage_id=storage_id,
-                    state=PaperState.NORMALIZED,
+                    canonical_md=canonical_md,
                     title=paper_metadata.title,
-                    authors=[a.name for a in paper_metadata.authors],
+                    authors=[author.name for author in paper_metadata.authors],
                     year=paper_metadata.year,
-                    doi=merged_metadata.get("doi")
+                    doi=merged_metadata.get("doi"),
+                    converter=source_provider,
+                    converter_version=converter_version or "0.6.0+markitdown-0.0.1",
+                    source_pdf=SourcePDF(
+                        path="./source/source.pdf",
+                        sha256=pdf_sha256,
+                        acquired_at=paper_metadata.provenance.ingested_at,
+                    ),
                 )
-                registry.close()
 
-                console.print(f"\n[green]✓ 论文（含 PDF 全文）已保存到知识库[/green]")
+                console.print("\n[green]✓ 论文（含 PDF 全文）已保存到知识库[/green]")
                 console.print(f"   路径: {paths.paper_dir}")
 
-                # 更新索引
-                primary_adoption_succeeded = True
-                if not no_graph:
-                    console.print("\n[yellow]更新全文检索索引...[/yellow]")
-                    try:
-                        from paperbase.core.search_engine import SearchEngine
-                        index_path = base_dir / "index" / "fts.db"
-                        library_path = base_dir / "library" / "papers"
-                        with SearchEngine(index_path, library_path) as engine:
-                            engine.build_index()
-                        console.print("[green]✓ 索引更新完成[/green]")
-                    except Exception as e:
-                        primary_adoption_succeeded = False
-                        console.print(f"[yellow]⚠ 索引更新失败: {e}[/yellow]")
-
-                    if headless_graph:
-                        console.print("[yellow]更新知识图谱...[/yellow]")
-                        try:
-                            from paperbase.cli.commands.graph import update as graph_update
-                            ctx.invoke(graph_update, force=False)
-                        except Exception as e:
-                            console.print(f"[yellow]⚠ 知识图谱更新失败: {e}[/yellow]")
-                    else:
-                        _print_agent_graph_handoff(console)
-
+                primary_adoption_succeeded = _run_post_ingest_updates(
+                    ctx, console, base_dir, no_graph=no_graph, headless_graph=headless_graph
+                )
                 _cleanupVisualRunsAfterAdoption(
                     console,
                     paths,
@@ -1115,7 +1032,7 @@ def _ingest_from_zotero(
                     primary_adoption_succeeded,
                 )
 
-                console.print(f"\n[green]✓ 摄入完成（含 PDF 全文）[/green]")
+                console.print("\n[green]✓ 摄入完成（含 PDF 全文）[/green]")
                 return "success"
 
             except Exception as e:
@@ -1143,23 +1060,14 @@ def _ingest_from_zotero(
             paper_id=paper_id,
             storage_id=storage_id,
             source_provider="zotero",
-            no_graph=no_graph
         )
 
-        console.print(f"\n[green]✓ 论文元数据已保存到知识库[/green]")
+        console.print("\n[green]✓ 论文元数据已保存到知识库[/green]")
         console.print(f"   路径: {paths.paper_dir}")
 
-        if headless_graph:
-            console.print("[yellow]更新知识图谱...[/yellow]")
-            try:
-                from paperbase.cli.commands.graph import update as graph_update
-                ctx.invoke(graph_update, force=False)
-            except Exception as e:
-                console.print(f"[yellow]⚠ 知识图谱更新失败: {e}[/yellow]")
-        elif not no_graph:
-            _print_agent_graph_handoff(console)
+        _run_post_ingest_updates(ctx, console, base_dir, no_graph=no_graph, headless_graph=headless_graph)
 
-        console.print(f"\n[green]✓ 摄入完成[/green]")
+        console.print("\n[green]✓ 摄入完成[/green]")
         return "success"
 
     except Exception as e:
@@ -1207,68 +1115,48 @@ def _ingest_zotero_recent(
         skip_count = 0
         failed_count = 0
 
-        for i, item in enumerate(items, 1):
-            # 显示标题（截断过长）
-            display_title = item.title[:60] + "..." if len(item.title) > 60 else item.title
-            console.print(f"[cyan][{i}/{len(items)}] {display_title}[/cyan]")
+        with _batch_ingest_flags(ctx, _defer_fts=True):
+            for i, item in enumerate(items, 1):
+                # 显示标题（截断过长）
+                display_title = item.title[:60] + "..." if len(item.title) > 60 else item.title
+                console.print(f"[cyan][{i}/{len(items)}] {display_title}[/cyan]")
 
-            try:
-                # 调用单篇导入函数（强制 no_graph=True）
-                result = _ingest_from_zotero(
-                    ctx,
-                    item.key,
-                    no_graph=True,
-                    headless_graph=False,
-                    accept_visual_warnings=accept_visual_warnings,
-                    pdf_parser=pdf_parser,
-                    **_reReviewKwargs(re_review),
-                )
-                if result == "success":
-                    success_count += 1
-                elif result == "skipped":
-                    skip_count += 1
-                else:
+                try:
+                    # 调用单篇导入函数（强制 no_graph=True）
+                    result = _ingest_from_zotero(
+                        ctx,
+                        item.key,
+                        no_graph=True,
+                        headless_graph=False,
+                        accept_visual_warnings=accept_visual_warnings,
+                        pdf_parser=pdf_parser,
+                        **_reReviewKwargs(re_review),
+                    )
+                    if result == "success":
+                        success_count += 1
+                    elif result == "skipped":
+                        skip_count += 1
+                    else:
+                        failed_count += 1
+                except Exception as e:
+                    # 单篇失败不影响其他论文
+                    console.print(f"[red]✗ 失败: {e}[/red]")
                     failed_count += 1
-            except Exception as e:
-                # 单篇失败不影响其他论文
-                console.print(f"[red]✗ 失败: {e}[/red]")
-                failed_count += 1
 
-            console.print()  # 空行分隔
+                console.print()  # 空行分隔
 
         # 最终统计
-        console.print(f"[cyan]批量导入完成[/cyan]")
+        console.print("[cyan]批量导入完成[/cyan]")
         console.print(f"  成功: {success_count} 篇")
         console.print(f"  跳过: {skip_count} 篇（已存在）")
         console.print(f"  失败: {failed_count} 篇")
 
-        # 统一更新索引（仅当有成功导入且未禁用时）
-        if not no_graph and success_count > 0:
-            console.print("\n[yellow]更新全文检索索引...[/yellow]")
-            try:
-                from paperbase.core.search_engine import SearchEngine
-                index_path = base_dir / "index" / "fts.db"
-                library_path = base_dir / "library" / "papers"
-                with SearchEngine(index_path, library_path) as engine:
-                    engine.build_index()
-                console.print("[green]✓ 全文检索索引更新完成[/green]")
-            except Exception as e:
-                console.print(f"[yellow]⚠ 索引更新失败: {e}[/yellow]")
-                console.print("   可稍后手动运行: [cyan]paperbase index[/cyan]")
-
-            if headless_graph:
-                console.print("\n[yellow]更新知识图谱...[/yellow]")
-                try:
-                    from paperbase.cli.commands.graph import update as graph_update
-                    ctx.invoke(graph_update, force=False)
-                except Exception as e:
-                    console.print(f"[yellow]⚠ 知识图谱更新失败: {e}[/yellow]")
-                    console.print("   可稍后手动运行: [cyan]paperbase graph update[/cyan]")
-            else:
-                _print_agent_graph_handoff(console)
-        elif no_graph:
-            console.print("\n[dim]跳过索引更新（--no-graph）[/dim]")
-            console.print("   稍后可运行: [cyan]paperbase index[/cyan] 和 [cyan]paperbase graph update[/cyan]")
+        _finalize_batch_post_ingest(
+            ctx, console, base_dir,
+            success_count=success_count,
+            no_graph=no_graph,
+            headless_graph=headless_graph,
+        )
 
     except Exception as e:
         console.print(f"[red]✗ 批量导入失败: {e}[/red]")
@@ -1289,7 +1177,7 @@ def _ingest_zotero_recent(
     is_flag=True,
     help="重置 ready_to_adopt 视觉转换的边界审校并重新生成审校任务包（保留已完成的分块结果）",
 )
-@click.option("--no-graph", is_flag=True, help="跳过本次索引和图谱后续处理")
+@click.option("--no-graph", is_flag=True, help="跳过本次知识图谱更新（仍更新本地全文索引）")
 @click.option(
     "--headless-graph",
     is_flag=True,
@@ -1342,7 +1230,7 @@ def ingest(
 
     # Zotero 单篇模式
     if zotero_key:
-        _ingest_from_zotero(
+        return _ingest_from_zotero(
             ctx,
             zotero_key,
             no_graph,
@@ -1351,7 +1239,6 @@ def ingest(
             pdf_parser=pdf_parser,
             **_reReviewKwargs(re_review),
         )
-        return
 
     # 批量模式
     if batch:
@@ -1368,7 +1255,7 @@ def ingest(
 
     # 本地文件模式
     if file_path is not None:
-        _ingest_local_pdf(
+        return _ingest_local_pdf(
             ctx,
             file_path,
             no_graph,
@@ -1377,10 +1264,9 @@ def ingest(
             pdf_parser=pdf_parser,
             **_reReviewKwargs(re_review),
         )
-        return
 
     if target and _target_is_local_file(target):
-        _ingest_local_pdf(
+        return _ingest_local_pdf(
             ctx,
             Path(target),
             no_graph,
@@ -1389,11 +1275,10 @@ def ingest(
             pdf_parser=pdf_parser,
             **_reReviewKwargs(re_review),
         )
-        return
 
     # 在线查询模式
     if target:
-        _ingest_online(
+        return _ingest_online(
             ctx,
             target,
             no_graph,
@@ -1401,7 +1286,6 @@ def ingest(
             accept_visual_warnings=accept_visual_warnings,
             **_reReviewKwargs(re_review),
         )
-        return
 
 
 def _ingest_batch(
@@ -1433,67 +1317,56 @@ def _ingest_batch(
 
         # 逐个摄入（跳过图谱）
         success_count = 0
+        skip_count = 0
+        incomplete_count = 0
         failed_count = 0
 
-        for i, target in enumerate(targets, 1):
-            # 判断是本地文件还是在线查询
-            if _target_is_local_file(target):
-                display_name = Path(target).name
-            else:
-                display_name = target[:50] + "..." if len(target) > 50 else target
+        with _batch_ingest_flags(ctx, _in_batch=True, _defer_fts=True):
+            for i, target in enumerate(targets, 1):
+                # 判断是本地文件还是在线查询
+                if _target_is_local_file(target):
+                    display_name = Path(target).name
+                else:
+                    display_name = target[:50] + "..." if len(target) > 50 else target
 
-            console.print(f"[cyan][{i}/{len(targets)}] {display_name}[/cyan]")
-            try:
-                # 调用主 ingest 命令，让它自动路由
-                ctx.invoke(
-                    ingest,
-                    target=target,
-                    pdf_parser=pdf_parser,
-                    accept_visual_warnings=accept_visual_warnings,
-                    re_review=re_review,
-                    no_graph=True,
-                    headless_graph=False,
-                    batch=None,
-                )
-                success_count += 1
-            except Exception as e:
-                console.print(f"[red]✗ 失败: {e}[/red]")
-                failed_count += 1
+                console.print(f"[cyan][{i}/{len(targets)}] {display_name}[/cyan]")
+                try:
+                    # 调用主 ingest 命令，让它自动路由
+                    result = ctx.invoke(
+                        ingest,
+                        target=target,
+                        pdf_parser=pdf_parser,
+                        accept_visual_warnings=accept_visual_warnings,
+                        re_review=re_review,
+                        no_graph=True,
+                        headless_graph=False,
+                        batch=None,
+                    )
+                    if result == "success":
+                        success_count += 1
+                    elif result == "skipped":
+                        skip_count += 1
+                    elif result == "incomplete":
+                        incomplete_count += 1
+                except Exception as e:
+                    console.print(f"[red]✗ 失败: {e}[/red]")
+                    failed_count += 1
 
-            console.print()  # 空行分隔
+                console.print()  # 空行分隔
 
         # 统计
-        console.print(f"[cyan]批量摄入完成[/cyan]")
+        console.print("[cyan]批量摄入完成[/cyan]")
         console.print(f"  成功: {success_count} 篇")
+        console.print(f"  跳过: {skip_count} 篇（已存在）")
+        console.print(f"  未完成: {incomplete_count} 篇")
         console.print(f"  失败: {failed_count} 篇")
 
-        # 统一更新索引
-        if not no_graph and success_count > 0:
-            console.print("\n[yellow]更新全文检索索引...[/yellow]")
-            try:
-                from paperbase.core.search_engine import SearchEngine
-                index_path = base_dir / "index" / "fts.db"
-                library_path = base_dir / "library" / "papers"
-                with SearchEngine(index_path, library_path) as engine:
-                    engine.build_index()
-                console.print("[green]✓ 全文检索索引更新完成[/green]")
-            except Exception as e:
-                console.print(f"[yellow]⚠ 索引更新失败: {e}[/yellow]")
-                console.print("   可稍后手动运行: [cyan]paperbase index[/cyan]")
-
-            if headless_graph:
-                console.print("\n[yellow]更新知识图谱...[/yellow]")
-                try:
-                    from paperbase.cli.commands.graph import update as graph_update
-                    ctx.invoke(graph_update, force=False)
-                except Exception as e:
-                    console.print(f"[yellow]⚠ 知识图谱更新失败: {e}[/yellow]")
-                    console.print("   可稍后手动运行: [cyan]paperbase graph update[/cyan]")
-            else:
-                _print_agent_graph_handoff(console)
-        elif no_graph:
-            console.print("\n[dim]跳过索引更新（--no-graph）[/dim]")
-            console.print("   稍后可运行: [cyan]paperbase index[/cyan] 和 [cyan]paperbase graph update[/cyan]")
+        _finalize_batch_post_ingest(
+            ctx, console, base_dir,
+            success_count=success_count,
+            no_graph=no_graph,
+            headless_graph=headless_graph,
+        )
 
     except Exception as e:
         console.print(f"[red]✗ 批量摄入失败: {e}[/red]")

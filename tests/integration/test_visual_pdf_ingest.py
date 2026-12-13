@@ -20,7 +20,8 @@ from paperbase.core.pdf_conversion import (
 )
 from paperbase.core.registry import PaperRegistry
 from paperbase.schemas.manifest import PaperState
-from paperbase.utils.hash import sha256_file
+from paperbase.utils.hash import sha256_file, sha256_markdown_file
+from paperbase.utils.markdown import parse_frontmatter
 
 PDF_BYTES = b"synthetic PDF fixture for visual ingest integration tests"
 PAPER_DOI = "10.1234/visual-ingest-contract"
@@ -551,3 +552,84 @@ def test_batch_forwards_explicit_visual_warning_flag_to_local_pdf_ingest(monkeyp
 
     assert result.exit_code == 0, result.output
     assert calls == [(input_pdf, True, False, True, None)]
+
+
+def test_no_graph_adopts_unnumbered_references_with_lf_and_builds_fts(monkeypatch, tmp_path):
+    base_dir = tmp_path / "paperbase"
+    input_pdf = _write_input_pdf(tmp_path)
+    _install_metadata_stub(monkeypatch)
+    reference = "Adler, M. (2020). A study. Journal, 1, 1-10."
+    candidate = CONVERTED_MARKDOWN.replace("\n", "\r\n") + "\r\r## References\r\n\r\n" + reference
+    monkeypatch.setattr(
+        ingest_command, "progressPdfConversion", Mock(return_value=ReadyConversionOutcome(candidate))
+    )
+    handoff = Mock()
+    monkeypatch.setattr(ingest_command, "_print_agent_graph_handoff", handoff)
+
+    result = _invoke(base_dir, input_pdf, "--no-graph")
+
+    assert result.exit_code == 0, result.output
+    paths = _paths(base_dir)
+    canonical = paths.paper_md.read_bytes()
+    assert b"\r" not in canonical
+    metadata, body = parse_frontmatter(canonical.decode("utf-8"))
+    assert metadata["quality"]["references_parsed"] is False
+    assert reference in body
+    manifest = load_manifest(paths.manifest_json)
+    assert manifest.canonical_md.sha256 == sha256_markdown_file(paths.paper_md)
+    assert "参考文献格式无法按 [1]..[n] 解析" in result.output
+    assert "跳过语义图谱更新" in result.output
+    assert (base_dir / "index" / "fts.db").is_file()
+    handoff.assert_not_called()
+
+
+@pytest.mark.parametrize("mixed", [True, False], ids=["mixed-statuses", "all-incomplete"])
+def test_batch_counts_actual_pdf_outcomes_and_builds_fts_only_after_adoption(
+    monkeypatch, tmp_path, mixed
+):
+    base_dir = tmp_path / "paperbase"
+    waiting_pdf = tmp_path / "waiting.pdf"
+    rejected_pdf = tmp_path / "rejected.pdf"
+    waiting_pdf.write_bytes(PDF_BYTES)
+    rejected_pdf.write_bytes(PDF_BYTES)
+    targets = [waiting_pdf, rejected_pdf]
+    if mixed:
+        adopted_pdf = _write_input_pdf(tmp_path)
+        failure_pdf = tmp_path / "error.pdf"
+        failure_pdf.write_bytes(PDF_BYTES)
+        targets = [adopted_pdf, adopted_pdf, *targets, failure_pdf]
+
+    def metadata(pdf_path):
+        if pdf_path.name == "error.pdf":
+            raise OSError("metadata fixture failure")
+        return {**_metadata(pdf_path), "title": pdf_path.stem, "doi": f"10.1234/{pdf_path.stem}"}
+
+    def convert(source_pdf, _config):
+        paper_dir = source_pdf.parent.parent
+        if paper_dir.name == generate_storage_id(normalize_paper_id("10.1234/waiting")):
+            return AgentActionRequiredOutcome(task_package=tmp_path / "task.json")
+        if paper_dir.name == generate_storage_id(normalize_paper_id("10.1234/rejected")):
+            return ReadyConversionOutcome("# Short candidate")
+        return ReadyConversionOutcome(CONVERTED_MARKDOWN)
+
+    monkeypatch.setattr(ingest_command, "extract_pdf_metadata", metadata)
+    monkeypatch.setattr(ingest_command, "progressPdfConversion", convert)
+    rebuild = Mock(wraps=ingest_command._rebuild_fts_index)
+    monkeypatch.setattr(ingest_command, "_rebuild_fts_index", rebuild)
+    batch_file = tmp_path / "batch.txt"
+    batch_file.write_text("\n".join(map(str, targets)), encoding="utf-8")
+
+    result = CliRunner().invoke(
+        main, ["--base-dir", str(base_dir), "ingest", "--batch", str(batch_file), "--no-graph"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "PDF 视觉转换等待" in result.output
+    assert "Canonical 采用前门禁失败" in result.output
+    assert f"成功: {int(mixed)} 篇" in result.output
+    assert f"跳过: {int(mixed)} 篇" in result.output
+    assert "未完成: 2 篇" in result.output
+    assert f"失败: {int(mixed)} 篇" in result.output
+    assert rebuild.call_count == int(mixed)
+    assert (base_dir / "index" / "fts.db").is_file() is mixed
+    assert "/graphify . --update --no-viz" not in result.output

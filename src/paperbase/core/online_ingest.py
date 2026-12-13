@@ -6,25 +6,21 @@ import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from paperbase.utils.timestamp import now_iso8601
 
 from paperbase.adapters.paper_fetch_adapter import FetchedPaper
+from paperbase.core.adoption import persist_canonical_paper
 from paperbase.core.identity import generate_storage_id, normalize_paper_id
-from paperbase.core.manifest import create_manifest, save_manifest
 from paperbase.core.paths import PaperPaths
 from paperbase.core.registry import PaperRegistry
-from paperbase.schemas.manifest import CanonicalMD, ManifestSchema, PaperState, PipelineInfo, SourceArtifact
-from paperbase.core.chunker import generate_chunks, write_chunks_jsonl
-from paperbase.schemas.paper import (
-    PaperAuthor,
-    PaperMetadata,
-    PaperProvenance,
-    PaperQuality,
-    PaperReferences,
-    PaperSource,
-)
-from paperbase.utils.hash import sha256_file, sha256_string
+from paperbase.schemas.manifest import ManifestSchema, SourceArtifact
+from paperbase.schemas.paper import PaperMetadata
+from paperbase.utils.hash import normalize_lf, sha256_file, sha256_string, sha256_text_lf
 from paperbase.utils.markdown import find_local_absolute_image_paths, generate_canonical_markdown
+from paperbase.utils.timestamp import now_iso8601
+
+
+class PaperAlreadyExistsError(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -124,30 +120,23 @@ def ingest_fetched_paper(base_dir: Path, fetched: FetchedPaper) -> OnlineIngestR
     # 查重检查
     registry_path = base_dir / "registry" / "papers.db"
     if registry_path.exists():
-        registry = PaperRegistry(registry_path)
-
-        # 检查 paper_id 是否已存在
-        existing = registry.get_paper(paper_id)
-        if existing:
-            registry.close()
-            raise ValueError(
-                f"论文已存在: {paper_id}\n"
-                f"标题: {existing.get('title', 'N/A')}\n"
-                f"提示：论文已在知识库中，无需重复摄入"
-            )
-
-        # 检查 DOI 重复
-        if fetched.doi:
-            existing = registry.find_by_doi(fetched.doi)
-            if existing and existing['paper_id'] != paper_id:
-                registry.close()
-                raise ValueError(
-                    f"论文已存在（DOI 重复）: {existing['paper_id']}\n"
-                    f"DOI: {fetched.doi}\n"
-                    f"标题: {existing.get('title', 'N/A')}"
+        with PaperRegistry(registry_path) as registry:
+            existing = registry.get_paper(paper_id)
+            if existing:
+                raise PaperAlreadyExistsError(
+                    f"论文已存在: {paper_id}\n"
+                    f"标题: {existing.get('title', 'N/A')}\n"
+                    "提示：论文已在知识库中，无需重复摄入"
                 )
 
-        registry.close()
+            if fetched.doi:
+                existing = registry.find_by_doi(fetched.doi)
+                if existing and existing["paper_id"] != paper_id:
+                    raise PaperAlreadyExistsError(
+                        f"论文已存在（DOI 重复）: {existing['paper_id']}\n"
+                        f"DOI: {fetched.doi}\n"
+                        f"标题: {existing.get('title', 'N/A')}"
+                    )
 
     storage_id = generate_storage_id(paper_id)
     paths = PaperPaths(storage_id=storage_id, base_dir=base_dir)
@@ -156,7 +145,7 @@ def ingest_fetched_paper(base_dir: Path, fetched: FetchedPaper) -> OnlineIngestR
     now = now_iso8601()
 
     path_replacements = _plan_asset_path_replacements(fetched)
-    canonical_body = _rewrite_asset_paths(fetched.markdown, path_replacements)
+    canonical_body = normalize_lf(_rewrite_asset_paths(fetched.markdown, path_replacements))
     unresolved_asset_paths = find_local_absolute_image_paths(canonical_body)
     if unresolved_asset_paths:
         raise ValueError(
@@ -206,7 +195,7 @@ def ingest_fetched_paper(base_dir: Path, fetched: FetchedPaper) -> OnlineIngestR
     )
 
     # Step 2: Compute hash of the preliminary canonical markdown
-    canonical_sha256 = sha256_string(preliminary_canonical_md)
+    canonical_sha256 = sha256_text_lf(preliminary_canonical_md)
 
     # Step 3: Create final metadata with the computed hash
     preliminary_metadata_dict["provenance"]["canonical_content_sha256"] = canonical_sha256
@@ -217,43 +206,23 @@ def ingest_fetched_paper(base_dir: Path, fetched: FetchedPaper) -> OnlineIngestR
         metadata.model_dump(mode="json", exclude_none=True),
         canonical_body,
     )
-    paths.paper_md.write_text(canonical_md, encoding="utf-8")
-
-    # Step 5: Generate chunks for full-text search
-    chunks = generate_chunks(canonical_md, paper_id)
-    if chunks:
-        write_chunks_jsonl(chunks, paths.chunks_jsonl)
-
-    manifest = create_manifest(paper_id, storage_id)
-    manifest.state = PaperState.NORMALIZED
-    manifest.canonical_md = CanonicalMD(
-        path=f"../{storage_id}.md",
-        sha256=sha256_string(canonical_md),
-        schema_version="1.0",
-    )
-    manifest.pipeline = PipelineInfo(
+    persisted = persist_canonical_paper(
+        base_dir=base_dir,
+        paths=paths,
+        paper_id=paper_id,
+        storage_id=storage_id,
+        canonical_md=canonical_md,
+        title=fetched.title,
+        authors=fetched.authors,
+        year=fetched.year,
+        doi=fetched.doi,
         converter="paper-fetch-skill",
         converter_version="3.0.1",
-        normalizer_version="1.0.0",
+        source_artifacts=asset_artifacts,
     )
-    manifest.source_artifacts.extend(asset_artifacts)
-    save_manifest(manifest, paths.manifest_json)
-
-    registry_path = base_dir / "registry" / "papers.db"
-    registry_path.parent.mkdir(parents=True, exist_ok=True)
-    with PaperRegistry(registry_path) as registry:
-        registry.register_paper(
-            paper_id=paper_id,
-            storage_id=storage_id,
-            state=manifest.state,
-            title=fetched.title,
-            authors=fetched.authors,
-            year=fetched.year,
-            doi=fetched.doi,
-        )
 
     return OnlineIngestResult(
         paper_id=paper_id,
         storage_id=storage_id,
-        manifest=manifest,
+        manifest=persisted.manifest,
     )

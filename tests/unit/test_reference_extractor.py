@@ -1,8 +1,4 @@
-import pytest
-import json
-import tempfile
-from pathlib import Path
-from paperbase.core.reference_extractor import extract_references, write_references_jsonl
+from paperbase.core.reference_extractor import extract_references
 
 
 def test_extract_references_from_markdown_basic():
@@ -138,76 +134,6 @@ def test_extract_references_preserves_position():
     assert len(references) == 3
     for i, ref in enumerate(references):
         assert ref["position"] == i
-
-
-def test_write_references_jsonl():
-    """测试 JSONL 输出"""
-    references = [
-        {
-            "id": "test:ref:0",
-            "paper_id": "test",
-            "title": "Test Paper",
-            "authors": "Smith, J.",
-            "year": 2020,
-            "doi": "10.1234/test",
-            "position": 0,
-        },
-        {
-            "id": "test:ref:1",
-            "paper_id": "test",
-            "title": "Another Paper",
-            "authors": "Johnson, A.",
-            "year": 2021,
-            "doi": None,
-            "position": 1,
-        },
-    ]
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        output_path = Path(tmpdir) / "references.jsonl"
-        write_references_jsonl(references, output_path)
-
-        # 验证文件存在
-        assert output_path.exists()
-
-        # 验证 JSONL 格式
-        with open(output_path, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-
-        assert len(lines) == 2
-
-        # 验证每行都是有效的 JSON
-        loaded_ref_0 = json.loads(lines[0])
-        assert loaded_ref_0["title"] == "Test Paper"
-        assert loaded_ref_0["doi"] == "10.1234/test"
-
-        loaded_ref_1 = json.loads(lines[1])
-        assert loaded_ref_1["title"] == "Another Paper"
-        assert loaded_ref_1["doi"] is None
-
-
-def test_write_references_jsonl_creates_parent_dir():
-    """测试 JSONL 输出会创建父目录"""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        output_path = Path(tmpdir) / "subdir" / "nested" / "references.jsonl"
-
-        references = [
-            {
-                "id": "test:ref:0",
-                "paper_id": "test",
-                "title": "Test",
-                "authors": "Author",
-                "year": 2020,
-                "doi": None,
-                "position": 0,
-            }
-        ]
-
-        write_references_jsonl(references, output_path)
-
-        # 验证文件和父目录都存在
-        assert output_path.exists()
-        assert output_path.parent.exists()
 
 
 def test_extract_references_mixed_formats():

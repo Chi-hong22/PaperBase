@@ -1,11 +1,8 @@
-"""采纳资产冲突与 references_unparseable 错误信息的指路能力测试。"""
+"""采纳资产冲突提示与参考文献解析状态测试。"""
 
 import pytest
 
-from paperbase.core.canonical_adoption_gate import (
-    CanonicalAdoptionGateError,
-    validateCanonicalAdoption,
-)
+from paperbase.core.canonical_adoption_gate import validateCanonicalAdoption
 from paperbase.core.reference_extractor import count_unnumbered_reference_lines
 from paperbase.core.visual_adoption import (
     VisualAdoptionError,
@@ -155,50 +152,31 @@ def test_run_local_residual_detail_survives_adoption_error_wrap(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 缺陷 2：references_unparseable 必须指路（仅支持 [n] 编号 + 修复动作）
+# 非结构化参考文献的采用状态
 # ---------------------------------------------------------------------------
 
 
-def test_references_unparseable_message_points_to_numbered_format():
-    """无编号（作者-年份式）文献被拒时，错误信息必须说明仅支持 [n] 编号并给出修复动作。"""
-    body = (
-        "body " * 120
-        + "\n\n## References\n\n"
-        + "Adler, M. J. (2020). How to read papers. Journal of Reading, 12(3), 1-10.\n"
-        + "Baker, C. D. (2021). Another study on papers. Journal of Studies, 5(2), 20-30.\n"
+@pytest.mark.parametrize(
+    "entries",
+    [
+        "Adler, M. J. (2020). How to read papers. Journal of Reading, 12(3), 1-10.\n"
+        "Baker, C. D. (2021). Another study on papers. Journal of Studies, 5(2), 20-30.\n",
+        "[1]\n",
+    ],
+    ids=["author-year", "number-without-entry"],
+)
+def test_adoption_reports_references_that_cannot_be_parsed(entries):
+    body = "body " * 120 + "\n\n## References\n\n" + entries
+
+    result = validateCanonicalAdoption(
+        _canonical(body),
+        expected_paper_id=PAPER_ID,
+        expected_storage_id=STORAGE_ID,
+        minimum_body_chars=500,
     )
 
-    with pytest.raises(CanonicalAdoptionGateError) as exc_info:
-        validateCanonicalAdoption(
-            _canonical(body),
-            expected_paper_id=PAPER_ID,
-            expected_storage_id=STORAGE_ID,
-            minimum_body_chars=500,
-        )
-
-    assert exc_info.value.reason == "references_unparseable"
-    message = str(exc_info.value)
-    assert "[1]..[n]" in message
-    assert "renumber" in message
-    assert "detected 2" in message
-
-
-def test_references_unparseable_message_without_unnumbered_lines_still_guides():
-    """检测不到无编号行时仍给出编号格式说明与修复动作。"""
-    body = "body " * 120 + "\n\n## References\n\n[1]\n"
-
-    with pytest.raises(CanonicalAdoptionGateError) as exc_info:
-        validateCanonicalAdoption(
-            _canonical(body),
-            expected_paper_id=PAPER_ID,
-            expected_storage_id=STORAGE_ID,
-            minimum_body_chars=500,
-        )
-
-    message = str(exc_info.value)
-    assert "no [n]-numbered entry lines were detected" in message
-    assert "[1]..[n]" in message
-    assert "renumber" in message
+    assert result.references == ()
+    assert result.references_parsed is False
 
 
 def test_count_unnumbered_reference_lines_counts_unnumbered_lines():

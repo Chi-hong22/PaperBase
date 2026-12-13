@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -6,9 +7,13 @@ from paperbase.adapters.paper_fetch_adapter import FetchedAsset, FetchedPaper, F
 from paperbase.core.online_ingest import ingest_fetched_paper
 from paperbase.core.registry import PaperRegistry
 from paperbase.schemas.manifest import PaperState
+from paperbase.utils.hash import sha256_markdown_file
 
 
-def test_ingest_fetched_paper_writes_canonical_outputs(tmp_path: Path):
+def test_ingest_fetched_paper_writes_canonical_outputs(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "paperbase.core.online_ingest.now_iso8601", lambda: "2026-01-01T00:00:00Z"
+    )
     source_asset = tmp_path / "source-figure.png"
     source_asset.write_bytes(b"fake image")
 
@@ -19,7 +24,7 @@ def test_ingest_fetched_paper_writes_canonical_outputs(tmp_path: Path):
         authors=["Ada Lovelace"],
         year=2026,
         abstract="This paper studies example systems.",
-        markdown=f"# Example Paper\n\n![Figure 1]({source_asset})\n",
+        markdown=f"# Example Paper\r\n\r![Figure 1]({source_asset})\r\n",
         provider="springer_html",
         original_url="https://doi.org/10.1234/example",
         has_fulltext=True,
@@ -55,7 +60,18 @@ def test_ingest_fetched_paper_writes_canonical_outputs(tmp_path: Path):
     assert manifest_json.exists()
     assert references_jsonl.read_text(encoding="utf-8").count("\n") == 1
     assert (assets_dir / "figure-001.png").exists()
-    canonical_text = paper_md.read_text(encoding="utf-8")
+    canonical_bytes = paper_md.read_bytes()
+    assert b"\r" not in canonical_bytes
+    assert result.manifest.canonical_md.sha256 == sha256_markdown_file(paper_md)
+    canonical_text = canonical_bytes.decode("utf-8")
+
+    lf_dir = tmp_path / "lf"
+    lf_result = ingest_fetched_paper(
+        base_dir=lf_dir,
+        fetched=replace(fetched, markdown=f"# Example Paper\n\n![Figure 1]({source_asset})\n"),
+    )
+    lf_paper_md = lf_dir / "library" / "papers" / f"{lf_result.storage_id}.md"
+    assert lf_paper_md.read_bytes() == canonical_bytes
     assert "fulltext_provider: springer_html" in canonical_text
     assert "![Figure 1](./assets/figure-001.png)" in canonical_text
     assert str(source_asset) not in canonical_text

@@ -1,13 +1,10 @@
 # src/paperbase/utils/markdown.py
 """Markdown 工具函数"""
 
-import yaml
 import re
-from pathlib import Path
-from pathlib import PureWindowsPath
-import tempfile
-import shutil
+from pathlib import Path, PureWindowsPath
 
+import yaml
 
 _IMAGE_TARGET_PATTERN = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
 _LOCAL_POSIX_PREFIXES = ("/tmp/", "/home/", "/users/", "/var/tmp/", "/private/tmp/", "/mnt/")
@@ -44,9 +41,9 @@ def parse_frontmatter(content: str) -> tuple[dict, str]:
         ValueError: frontmatter 格式错误或 YAML 无效
     """
     # Limit input size to prevent DoS via billion laughs or similar attacks
-    MAX_FRONTMATTER_SIZE = 1_000_000  # 1 MB
-    if len(content) > MAX_FRONTMATTER_SIZE:
-        raise ValueError(f"Content exceeds maximum size ({MAX_FRONTMATTER_SIZE} bytes)")
+    max_frontmatter_size = 1_000_000  # 1 MB
+    if len(content) > max_frontmatter_size:
+        raise ValueError(f"Content exceeds maximum size ({max_frontmatter_size} bytes)")
 
     parts = content.split("---\n")
 
@@ -118,7 +115,7 @@ def update_frontmatter_file(file_path: Path, updates: dict) -> None:
     # 原子写入（临时文件 + rename）
     temp_file = file_path.with_suffix('.tmp')
     try:
-        temp_file.write_text(new_content, encoding="utf-8")
+        temp_file.write_text(new_content, encoding="utf-8", newline="\n")
         temp_file.replace(file_path)  # 原子操作
     finally:
         if temp_file.exists():

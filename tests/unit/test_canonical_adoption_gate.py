@@ -44,8 +44,23 @@ def test_valid_canonical_returns_schema_and_structured_references():
 
     assert isinstance(result.metadata, PaperMetadata)
     assert result.metadata.paper_id == PAPER_ID
+    assert result.references_parsed is True
     assert len(result.references) == 1
     assert result.references[0]["doi"] == "10.1000/example"
+
+
+def test_unnumbered_references_are_adoptable_without_structured_references():
+    canonical = _canonical(("body " * 120) + "\n\n## References\n\nUnnumbered entry.")
+
+    result = validateCanonicalAdoption(
+        canonical,
+        expected_paper_id=PAPER_ID,
+        expected_storage_id=STORAGE_ID,
+        minimum_body_chars=500,
+    )
+
+    assert result.references == ()
+    assert result.references_parsed is False
 
 
 @pytest.mark.parametrize(
@@ -58,10 +73,6 @@ def test_valid_canonical_returns_schema_and_structured_references():
         (_canonical("![local](C:/temp/figure.png)\n\n" + ("body " * 120)), "asset"),
         (_canonical("![relative](figures/figure.png)\n\n" + ("body " * 120)), "asset"),
         (_canonical("short body"), "500"),
-        (
-            _canonical(("body " * 120) + "\n\n## References\n\nUnnumbered broken entry."),
-            "References",
-        ),
     ],
     ids=[
         "invalid-frontmatter",
@@ -71,7 +82,6 @@ def test_valid_canonical_returns_schema_and_structured_references():
         "absolute-asset",
         "non-assets-relative-path",
         "short-body",
-        "unparseable-reference-section",
     ],
 )
 def test_invalid_canonical_is_rejected(canonical, expected_reason):

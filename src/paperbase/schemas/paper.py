@@ -5,6 +5,7 @@ Canonical Markdown frontmatter 的 pydantic 模型
 
 import re
 from datetime import datetime
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -143,20 +144,6 @@ class PaperQuality(BaseModel):
     metadata_complete: bool = True
     references_parsed: bool = True
     needs_review: bool = False
-
-
-class PaperEntity(BaseModel):
-    """论文实体（methods/datasets/domains/platforms/constraints）"""
-    name: str
-    type: str | None = None
-    confidence: float | None = None
-
-    @field_validator("confidence")
-    @classmethod
-    def validate_confidence(cls, v: float | None) -> float | None:
-        if v is not None and (v < 0 or v > 1):
-            raise ValueError(f"confidence 必须在 0-1 范围内，收到: {v}")
-        return v
 
 
 class PaperMetadata(BaseModel):
