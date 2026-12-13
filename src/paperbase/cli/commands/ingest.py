@@ -3,7 +3,7 @@
 import os
 import shutil
 import stat
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import click
@@ -131,6 +131,9 @@ def _save_incomplete_local_pdf_manifest(
     storage_id: str,
     pdf_sha256: str,
     state: PaperState,
+    *,
+    converter: str = "markitdown",
+    converter_version: str = "0.0.1",
 ) -> None:
     """保存未采用 PDF 转换的可恢复状态。"""
     if paths.manifest_json.exists():
@@ -150,8 +153,8 @@ def _save_incomplete_local_pdf_manifest(
     )
     manifest.canonical_md = None
     manifest.pipeline = PipelineInfo(
-        converter="markitdown",
-        converter_version="0.0.1",
+        converter=converter,
+        converter_version=converter_version,
         normalizer_version="1.0.0",
     )
     save_manifest(manifest, paths.manifest_json)
@@ -165,6 +168,9 @@ def _passesCanonicalAdoptionGate(  # noqa: N802
     pdf_sha256: str,
     canonical_md: str,
     minimum_body_chars: int,
+    *,
+    converter: str = "markitdown",
+    converter_version: str = "0.0.1",
 ) -> CanonicalAdoptionCheck | None:
     """Validate a Canonical candidate before any final adoption writes."""
     try:
@@ -181,6 +187,8 @@ def _passesCanonicalAdoptionGate(  # noqa: N802
             storage_id,
             pdf_sha256,
             PaperState.NEEDS_REVIEW,
+            converter=converter,
+            converter_version=converter_version,
         )
         console.print("[red]❌ Canonical 采用前门禁失败[/red]")
         console.print(f"   error: {exc.code}")
@@ -202,8 +210,19 @@ def _prepare_pdf_canonical(
     canonical_md = generate_canonical_markdown(
         paper_metadata.model_dump(mode="json", exclude_none=True), candidate_md
     )
+    converter_meta = paper_metadata.provenance.converter
+    converter_name = str(converter_meta.get("name") or "markitdown")
+    converter_version = str(converter_meta.get("version") or "0.0.1")
     check = _passesCanonicalAdoptionGate(
-        console, paths, paper_id, storage_id, pdf_sha256, canonical_md, minimum_body_chars
+        console,
+        paths,
+        paper_id,
+        storage_id,
+        pdf_sha256,
+        canonical_md,
+        minimum_body_chars,
+        converter=converter_name,
+        converter_version=converter_version,
     )
     if check is None:
         return None
@@ -882,31 +901,26 @@ def _ingest_from_zotero(
         if re_review_reentry:
             console.print("[dim]--re-review: 论文已存在时重入其视觉转换 run[/dim]")
         if registry_path.exists() and not re_review_reentry:
-            registry = PaperRegistry(registry_path)
+            with closing(PaperRegistry(registry_path)) as registry:
+                # 检查 DOI 重复
+                if merged_doi:
+                    existing = registry.find_by_doi(merged_doi)
+                    if existing:
+                        console.print("[yellow]⚠️  论文已存在（DOI 重复）[/yellow]")
+                        console.print(f"   Paper ID: {existing['paper_id']}")
+                        console.print(f"   标题: {existing.get('title', 'N/A')}")
+                        console.print("[dim]跳过此论文[/dim]")
+                        return "skipped"
 
-            # 检查 DOI 重复
-            if merged_doi:
-                existing = registry.find_by_doi(merged_doi)
-                if existing:
-                    registry.close()
-                    console.print("[yellow]⚠️  论文已存在（DOI 重复）[/yellow]")
-                    console.print(f"   Paper ID: {existing['paper_id']}")
-                    console.print(f"   标题: {existing.get('title', 'N/A')}")
-                    console.print("[dim]跳过此论文[/dim]")
-                    return "skipped"
-
-            # 检查标题重复
-            if item.title:
-                existing = registry.find_by_title(item.title)
-                if existing:
-                    registry.close()
-                    console.print("[yellow]⚠️  论文可能已存在（标题相同）[/yellow]")
-                    console.print(f"   Paper ID: {existing['paper_id']}")
-                    console.print(f"   标题: {existing.get('title', 'N/A')}")
-                    console.print("[dim]跳过此论文[/dim]")
-                    return "skipped"
-
-            registry.close()
+                # 检查标题重复
+                if item.title:
+                    existing = registry.find_by_title(item.title)
+                    if existing:
+                        console.print("[yellow]⚠️  论文可能已存在（标题相同）[/yellow]")
+                        console.print(f"   Paper ID: {existing['paper_id']}")
+                        console.print(f"   标题: {existing.get('title', 'N/A')}")
+                        console.print("[dim]跳过此论文[/dim]")
+                        return "skipped"
         # Step 5: 如果有 PDF，走完整 PDF 导入流程
         if pdf_path and pdf_path.exists():
             console.print("[yellow]5. 使用完整 PDF 导入流程...[/yellow]")
@@ -1019,6 +1033,11 @@ def _ingest_from_zotero(
                     ),
                 )
 
+            except Exception as e:
+                console.print(f"[red]✗ PDF 处理失败: {e}[/red]")
+                console.print("[yellow]降级为元数据导入...[/yellow]")
+                # 继续执行元数据导入流程
+            else:
                 console.print("\n[green]✓ 论文（含 PDF 全文）已保存到知识库[/green]")
                 console.print(f"   路径: {paths.paper_dir}")
 
@@ -1034,11 +1053,6 @@ def _ingest_from_zotero(
 
                 console.print("\n[green]✓ 摄入完成（含 PDF 全文）[/green]")
                 return "success"
-
-            except Exception as e:
-                console.print(f"[red]✗ PDF 处理失败: {e}[/red]")
-                console.print("[yellow]降级为元数据导入...[/yellow]")
-                # 继续执行元数据导入流程
 
         # Step 6: 仅元数据导入（无 PDF 或 PDF 处理失败）
         console.print("[yellow]5. 摄入元数据...[/yellow]")

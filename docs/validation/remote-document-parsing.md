@@ -30,6 +30,12 @@
 
 以上真实运行证据在本机 Git 忽略的 `.scratch/remote-document-parsing/evidence/` 下，2026-10-28 整理时按阶段与用途归入两个目录（路径相对该证据根）：`2026-10-28-zotero-ingest-validation/` 的 `tests/`（`baseline-zotero-tests-at-de4ee8f.txt`、`final-zotero-tests-36-passed.txt`、`full-regression-582-passed.txt`、`acceptance-coverage-map.md`）、`reports/`（`validation-summary.md`、`zotero-desktop-report.md`、`remote-ingest-report.md`）、`local-ingest/`、`remote-ingest/`、`zotero-desktop/` 与两个隔离库 `isolated-library-local/`、`isolated-library-remote/`；以及 `2026-10-27-remote-parsing-release/` 的 `tests/`（`full-regression-542-passed.txt`、`pre-push-regression-546-passed.txt`）、`code-reviews/`、`oxr-api-smoke/`、`visual-audit-smoke/`、`public-paper-quality-spotcheck/`。总索引见 `evidence/README.md`。
 
+### Zotero 接缝收尾与可靠性加固（2026-12-13）
+
+- 修复 Canonical 门禁失败时 `_save_incomplete_local_pdf_manifest()` 写入固定占位 `markitdown`/`0.0.1` 的问题，改为记录实际转换器名称与版本。
+- 修复 `_ingest_from_zotero` 在 `persist_canonical_paper()` 正式落盘之后，外层 `except Exception` 仍可能误降级为纯元数据导入而覆盖 PDF 全文正文的问题；同步将 Zotero 查重改为 `closing(PaperRegistry(...))` 安全释放连接。
+- 在 `tests/integration/test_visual_zotero_ingest.py` 补齐离线受控 HTTP 集成测试，覆盖门禁失败真实 converter 记录、落盘前后外层异常隔离（原缺口 G3）、Zotero 远程视觉 warning/boundary-review/`--accept-visual-warnings` 闭环（原缺口 G4），以及 `--zotero-recent` 混合 PDF 与纯元数据并透传 `--pdf-parser remote` 刷新全文索引的端到端链路（原缺口 G5）；`-k zotero` 实测 40 passed（该文件 19 passed）。
+
 ## 真实 API 冒烟
 
 2026-10-27 共四个真实 OXR Free API 解析场景，均只配置 `https://free-oxr.somark.cn/api/v1`；未调用付费 API、未自动添加其他服务。
@@ -47,6 +53,6 @@
 
 ## 尚待确认
 
-- Zotero + 远程视觉 warning/accept 分支、recent 批量端到端、外层异常降级元数据导入路径未覆盖；Zotero 附件 + 真实 OXR 仅做了单篇单次、`visual.mode=off` 的联合摄入，未做质量验收。
+- Zotero 附件 + 真实 OXR 仅在 2026-10-28 做过单篇单次、`visual.mode=off` 的隔离联合摄入，未做全文内容质量验收（上述 G3/G4/G5 缺口已在 2026-12-13 由离线受控 HTTP 集成测试补齐，不包含真实 Zotero 视觉端到端重跑）。
 - 真实公开论文的全文结构和公式质量；此前未保存候选，不能由当前摘要补推。
 - 更多代表性论文的视觉与内容质量评估；单页 auto smoke 不能代表全文或其他文档格式。

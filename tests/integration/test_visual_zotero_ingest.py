@@ -26,6 +26,7 @@ from paperbase.core.pdf_conversion import (
     PdfConversionError,
     ReadyConversionOutcome,
 )
+from paperbase.core.search_engine import SearchEngine
 from paperbase.schemas.manifest import PaperState
 from paperbase.utils.markdown import parse_frontmatter
 
@@ -818,5 +819,310 @@ def test_zotero_remote_candidate_reused_by_visual_audit_and_cleaned_after_adopti
         asset_path = next((paths.paper_dir / "assets").glob("oxr-*.png"))
         assert f"./assets/{asset_path.name}" in canonical
         assert asset_path.exists()
+    finally:
+        service.close()
+
+
+def _write_warning_visual_worker_results(run_dir: Path) -> None:
+    task_dirs = sorted((run_dir / "tasks").iterdir())
+    assert task_dirs
+    candidate_images = "\n".join(
+        line
+        for line in (run_dir / "candidate.md").read_text(encoding="utf-8").splitlines()
+        if line.startswith("![")
+    )
+    for index, task_dir in enumerate(task_dirs):
+        task = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+        run = task["run"]
+        chunk = task["chunk"]
+        core_pages = chunk["core_pages"]
+        result = {
+            "schema_version": "visual-chunk-result-v1",
+            "run_id": run["run_id"],
+            "candidate_sha256": run["candidate_sha256"],
+            "chunk_id": chunk["chunk_id"],
+            "core_pages": core_pages,
+            "status": "completed",
+            "covered_pages": core_pages,
+            "warnings": ["Formula requires explicit confirmation."] if index == 0 else [],
+            "unresolved_issues": [],
+            "failure_code": None,
+            "crop_requests": (
+                [{"page": 1, "bbox": [0.1, 0.2, 0.8, 0.9], "kind": "formula"}]
+                if index == 0
+                else []
+            ),
+        }
+        markdown = "".join(
+            f"<!-- paperbase:visual-page-start page={number} -->\n"
+            f"Page {number} corrected content. "
+            + ("Verified visual evidence. " * 24)
+            + candidate_images
+            + "\n"
+            f"<!-- paperbase:visual-page-end page={number} -->\n"
+            for number in core_pages
+        )
+        (task_dir / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        (task_dir / "result.md").write_text(markdown, encoding="utf-8")
+
+
+def _write_boundary_pass_result(boundary_dir: Path) -> None:
+    task = json.loads((boundary_dir / "task.json").read_text(encoding="utf-8"))
+    run = task["run"]
+    result = {
+        "schema_version": "visual-boundary-review-result-v1",
+        "run_id": run["run_id"],
+        "candidate_sha256": run["candidate_sha256"],
+        "decision": "pass",
+        "checked_item_ids": [entry["item_id"] for entry in task["items"]],
+        "affected_chunk_ids": [],
+        "unresolved_issues": [],
+        "warnings": [],
+    }
+    (boundary_dir / "result.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+def test_zotero_remote_canonical_gate_failure_records_actual_converter_in_manifest(
+    monkeypatch, tmp_path
+):
+    """远程候选未过 Canonical 门禁时，Manifest 必须记录实际 converter 与版本而非 markitdown。"""
+    service = _OxrService()
+    service.response = {
+        "code": 0,
+        "data": {
+            "result": {
+                "outputs": {
+                    "markdown": "# Short\n\nToo short.",
+                    "json": {"pages": [{"page_num": 1, "blocks": []}]},
+                }
+            }
+        },
+    }
+    try:
+        base_dir = tmp_path / "paperbase"
+        item = _item("remote-gate-fail")
+        _write_conversion_config(
+            base_dir,
+            parser="remote",
+            visual_mode="off",
+            providers=[_provider(service.base_url)],
+        )
+        _install_pdf_adapter(monkeypatch, tmp_path, item)
+
+        result = _invoke_key(base_dir, item, "--no-graph")
+
+        assert result.exit_code == 0, result.output
+        paths = _paths(base_dir, item)
+        manifest = load_manifest(paths.manifest_json)
+        assert manifest.state == PaperState.NEEDS_REVIEW
+        assert manifest.pipeline.converter == "zotero+oxr:primary"
+        assert manifest.pipeline.converter_version == "unknown"
+        assert (paths.paper_dir / ".remote-candidate.json").is_file()
+        assert not paths.paper_md.exists()
+    finally:
+        service.close()
+
+
+def test_zotero_pdf_outer_exception_falls_back_to_metadata_but_never_overwrites_persisted_pdf(
+    monkeypatch, tmp_path
+):
+    """落盘前 PDF 异常可降级为元数据导入；正式落盘后异常绝不能退回纯元数据覆盖正文。"""
+    case_a_dir = tmp_path / "case_a"
+    case_a_dir.mkdir()
+    base_dir_a = case_a_dir / "paperbase"
+    item_a = replace(_item("outer-fallback"), title="Outer Fallback Metadata Paper")
+    _install_pdf_adapter(monkeypatch, case_a_dir, item_a)
+    with monkeypatch.context() as ctx_patch:
+        ctx_patch.setattr(
+            ingest_command.shutil,
+            "copy2",
+            Mock(side_effect=OSError("disk full")),
+        )
+        fallback_result = _invoke_key(base_dir_a, item_a, "--no-graph")
+
+    assert fallback_result.exit_code == 0, fallback_result.output
+    assert "降级为元数据导入" in fallback_result.output
+    paths_a = _paths(base_dir_a, item_a)
+    assert paths_a.paper_md.is_file()
+    assert load_manifest(paths_a.manifest_json).pipeline.converter == "zotero"
+    frontmatter_a, _ = parse_frontmatter(paths_a.paper_md.read_text(encoding="utf-8"))
+    assert frontmatter_a["title"] == item_a.title
+    assert frontmatter_a["abstract"] == item_a.abstract
+
+    service = _OxrService()
+    try:
+        case_b_dir = tmp_path / "case_b"
+        case_b_dir.mkdir()
+        base_dir_b = case_b_dir / "paperbase"
+        item_b = replace(_item("post-persist"), title="Post Persist Protected Paper")
+        _write_conversion_config(
+            base_dir_b,
+            parser="remote",
+            visual_mode="off",
+            providers=[_provider(service.base_url)],
+        )
+        _install_pdf_adapter(monkeypatch, case_b_dir, item_b)
+        monkeypatch.setattr(
+            ingest_command,
+            "_run_post_ingest_updates",
+            Mock(side_effect=RuntimeError("fts busy")),
+        )
+
+        protected_result = _invoke_key(base_dir_b, item_b, "--no-graph")
+
+        assert protected_result.exit_code != 0
+        assert "降级为元数据导入" not in protected_result.output
+        paths_b = _paths(base_dir_b, item_b)
+        assert "Remote body content." in paths_b.paper_md.read_text(encoding="utf-8")
+        assert load_manifest(paths_b.manifest_json).pipeline.converter == "zotero+oxr:primary"
+    finally:
+        service.close()
+
+
+def test_zotero_remote_visual_warning_accept_adopts_without_reupload(monkeypatch, tmp_path):
+    """Zotero 远程视觉 warning 经边界复核与 --accept-visual-warnings 采用，全程不重复上传。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        item = replace(_item("remote-warning"), title="Zotero Remote Visual Warning")
+        _write_conversion_config(
+            base_dir,
+            parser="remote",
+            visual_mode="always",
+            providers=[_provider(service.base_url)],
+        )
+        source_pdf = tmp_path / f"{item.key}.pdf"
+        _write_real_pdf(source_pdf)
+        _install_pdf_file(monkeypatch, item, source_pdf)
+        paths = _paths(base_dir, item)
+        cache_path = paths.paper_dir / ".remote-candidate.json"
+
+        first_result = _invoke_key(base_dir, item, "--no-graph")
+        assert first_result.exit_code == 0, first_result.output
+        assert len(service.requests) == 1
+        assert cache_path.is_file()
+        run_dir = next(
+            path
+            for path in (paths.paper_dir / ".visual-runs").iterdir()
+            if (path / "run.json").is_file()
+        )
+        _write_warning_visual_worker_results(run_dir)
+
+        boundary_result = _invoke_key(base_dir, item, "--no-graph")
+        assert boundary_result.exit_code == 0, boundary_result.output
+        assert len(service.requests) == 1
+        boundary_dir = run_dir / "boundary-review"
+        assert boundary_dir.is_dir()
+        _write_boundary_pass_result(boundary_dir)
+
+        warning_result = _invoke_key(base_dir, item, "--no-graph")
+        assert warning_result.exit_code == 0, warning_result.output
+        assert "待确认警告" in warning_result.output
+        assert cache_path.is_file()
+        assert len(service.requests) == 1
+
+        adopted_result = _invoke_key(
+            base_dir, item, "--accept-visual-warnings", "--no-graph"
+        )
+        assert adopted_result.exit_code == 0, adopted_result.output
+        assert len(service.requests) == 1
+        manifest = load_manifest(paths.manifest_json)
+        assert manifest.state == PaperState.NORMALIZED
+        assert manifest.pipeline.converter == "zotero+oxr:primary"
+        assert manifest.pipeline.converter_version == "unknown"
+        canonical = paths.paper_md.read_text(encoding="utf-8")
+        frontmatter, _ = parse_frontmatter(canonical)
+        assert frontmatter["title"] == item.title
+        assert [author["name"] for author in frontmatter["authors"]] == item.authors
+        assert frontmatter["year"] == item.year
+        assert frontmatter["abstract"] == item.abstract
+        assert not cache_path.exists()
+        assert not list((paths.paper_dir / ".visual-runs").glob("*/run.json"))
+        remote_asset = next((paths.paper_dir / "assets").glob("oxr-*.png"))
+        assert remote_asset.is_file()
+        assert f"./assets/{remote_asset.name}" in canonical
+    finally:
+        service.close()
+
+
+def test_zotero_recent_remote_end_to_end_mixes_pdf_and_metadata_and_indexes_fts(
+    monkeypatch, tmp_path
+):
+    """--zotero-recent 混合有 PDF 与纯元数据条目并透传 --pdf-parser remote，统一刷新 FTS。"""
+    service = _OxrService()
+    try:
+        base_dir = tmp_path / "paperbase"
+        config_path = _write_conversion_config(
+            base_dir,
+            parser="local",
+            visual_mode="off",
+            providers=[_provider(service.base_url)],
+        )
+        pdf_item = replace(_item("recent-e2e-pdf"), title="Recent Remote PDF Paper")
+        meta_item = replace(_item("recent-e2e-meta"), title="Recent Metadata Only Paper")
+        source_pdf = tmp_path / f"{pdf_item.key}.pdf"
+        source_pdf.write_bytes(PDF_BYTES)
+
+        adapter = Mock()
+        adapter.list_recent.return_value = [pdf_item, meta_item]
+        adapter.fetch_item.side_effect = lambda key: {
+            pdf_item.key: pdf_item,
+            meta_item.key: meta_item,
+        }[key]
+        adapter.get_pdf_path.side_effect = lambda key: (
+            str(source_pdf) if key == pdf_item.key else None
+        )
+        monkeypatch.setattr(ingest_command, "_create_zotero_adapter", lambda ctx: adapter)
+        monkeypatch.setattr(
+            ingest_command,
+            "extract_pdf_metadata",
+            lambda _path: {
+                "title": "Conflicting PDF Title",
+                "authors": ["PDF Author"],
+                "year": 1999,
+                "doi": "10.9999/pdf-conflict",
+                "abstract": "Conflicting PDF abstract.",
+            },
+        )
+
+        result = CliRunner().invoke(
+            main,
+            [
+                "--base-dir",
+                str(base_dir),
+                "ingest",
+                "--zotero-recent",
+                "2",
+                "--pdf-parser",
+                "remote",
+                "--no-graph",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert len(service.requests) == 1
+        assert "成功: 2 篇" in result.output
+        assert "失败: 0 篇" in result.output
+        assert load_config(config_path).conversion.pdf.parser == "local"
+
+        pdf_paths = _paths(base_dir, pdf_item)
+        meta_paths = _paths(base_dir, meta_item)
+        pdf_manifest = load_manifest(pdf_paths.manifest_json)
+        meta_manifest = load_manifest(meta_paths.manifest_json)
+        assert pdf_manifest.state == PaperState.NORMALIZED
+        assert pdf_manifest.pipeline.converter == "zotero+oxr:primary"
+        assert meta_manifest.state == PaperState.NORMALIZED
+        assert meta_manifest.pipeline.converter == "zotero"
+
+        pdf_canonical = pdf_paths.paper_md.read_text(encoding="utf-8")
+        pdf_fm, _ = parse_frontmatter(pdf_canonical)
+        assert pdf_fm["title"] == pdf_item.title
+        assert any(pdf_paths.paper_dir.glob("assets/oxr-*.png"))
+        asset_name = next((pdf_paths.paper_dir / "assets").glob("oxr-*.png")).name
+        assert f"./assets/{asset_name}" in pdf_canonical
+
+        indexed_ids = SearchEngine.list_indexed_paper_ids(base_dir / "index" / "fts.db")
+        assert normalize_paper_id(pdf_item.doi) in indexed_ids
+        assert normalize_paper_id(meta_item.doi) in indexed_ids
     finally:
         service.close()
