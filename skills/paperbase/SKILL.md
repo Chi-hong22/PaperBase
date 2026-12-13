@@ -51,7 +51,7 @@ paperbase graph runtime               # 检测安装来源、版本及最终选�
 paperbase ingest <identifier>        # 单篇摄入
 paperbase ingest --file <path>       # 本地 PDF
 paperbase ingest --batch <file>      # 批量摄入
-paperbase ingest <id> --no-graph     # 跳过本次索引和图谱后续处理
+paperbase ingest <id> --no-graph     # 跳过本次知识图谱更新（仍更新本地全文索引）
 paperbase ingest <id> --headless-graph  # 显式本地 LLM 备用路径
 paperbase ingest --file paper.pdf --accept-visual-warnings  # 仅在用户确认视觉警告后使用
 paperbase ingest <id> --re-review       # Agent 修改 chunk 结果后的重审入口（仅 ready_to_adopt 有效）
@@ -85,10 +85,10 @@ PaperBase 会在上传前检查整条配置链。配置有误时先修正配置�
 
 详细的配置字段、上传范围与 OXR 注意事项见 [远程文档解析说明](../../docs/remote-document-parsing.md)；执行时以当前配置和 `paperbase ingest --help` 中实际提供的参数为准。
 
-### 视觉阶段协议（按需加载）
+### 视觉与采用阶段协议（按需加载）
 
 视觉论文在普通 `ingest`（推荐配合 `--no-graph`）下按阶段推进，**每次调用只推进一个阶段**：
-`auto audit（自动文字审计）→ chunk 转译 → Boundary Review → adopt`。每完成一批 Agent 侧工作，重复执行**同一条原 ingest 命令**，由 PaperBase 校验并进入下一阶段。
+`auto audit（自动文字审计）→ chunk 转译 → Boundary Review → adopt`。每完成一批 Agent 侧工作，重复执行**同一条原 ingest 命令**，由 PaperBase 校验并进入下一阶段。`--no-graph` 只跳过图谱更新；只要论文正式采用落盘，本地全文索引仍会自动更新。遇到非 `[1]..[n]` 编号的作者-年份（APA）参考文献时，只要正文与参考文献原文完整，PaperBase 会放行入库并将 `quality.references_parsed` 标记为 `false`，不再阻塞采用。
 
 - **`task_package` 路径**：CLI 输出 `AgentActionRequired(task_package)` 时，表示 PaperBase 正在等待 Agent Host 接手视觉任务。读取 `references/visual_pdf_conversion.md`，按任务包交给 Agent Host 的视觉 worker 继续处理；不要寻找或虚构独立的视觉转换命令。
 - **`--accept-visual-warnings`**：Boundary Review 通过但存在低风险警告（如保真裁剪）时的用户确认门。先向用户完整展示 warnings，只有用户明确确认后，才在**同一原始 ingest 命令**上添加该旗标后重复执行；Agent 不得自行确认。
@@ -161,8 +161,11 @@ paperbase graph status                # 查看统计
 - `paperbase graph adopt` 是无 LLM 的确定性状态投影步骤。
 
 **Canonical-only 图谱约束（skill 侧操作细节）**：
-- Agent 增量流程若发现旧图与本次扫描根不一致，停止合并和 `adopt`，恢复备份后用正确根重跑。
-- 接纳前检查 `source_file` 不得同时出现 `p_xxx.md` 与 `library/papers/p_xxx.md` 两种形式。代码级硬校验尚未实现，权威工单为 `.scratch/graphify-scan-root-consistency/issues/01-enforce-scan-root-consistency.md`（`TD-GRAPH-001`）。
+- **Canonical-only 与扫描根护栏（代码级强校验）**：
+  - `paperbase graph adopt` 已在代码级硬校验 `graph.json` 的 `source_file` 与 `manifest.json` 键不得含目录前缀或混用 `p_xxx.md` 与 `library/papers/p_xxx.md`；违反时拒绝整批投影。
+  - `graph/` 仅发布正式产物（`graph.json`、`GRAPH_REPORT.md`、`manifest.json`、`cost.json`），不再重复复制工作缓存或历史子目录；`library/papers/graphify-out/cache/` 完整保留。
+  - 只有 `graph.json` 中实际出现 `source_file` 来源节点的论文才会推进为 `READY`，未在图中出现的保持 `NORMALIZED` 并明确告警。
+  - Agent 增量流程若发现旧图与本次扫描根不一致，仍应先停止合并并清理不一致条目后再用 `library/papers` 根重跑。
 - Zotero 元数据优先于 PDF 元数据；PDF 只能补正文或缺失字段，不能覆盖 Zotero 的标题、作者、年份等权威字段。
 - Zotero item key 当前只存在于摄入运行时，尚未持久化到 Manifest/Registry；不要声称可稳定反查。权威工单为 `.scratch/zotero-item-key-provenance/issues/01-persist-zotero-item-key.md`（`TD-ZOTERO-001`，`Status: open`）。
 - `content_kind=metadata_only/abstract_only`、无有效全文标记或正文不足的论文保持 `NEEDS_REVIEW`，不推进 `READY`；正文级 `content_kind=fulltext` 且长度达标时，可覆盖历史遗留的外层 quality 标记。
@@ -456,7 +459,7 @@ python scripts/diagnose.py
 python scripts/batch_ingest.py papers.txt
 ```
 
-批量处理论文列表，自动重试失败项
+直接转发给原生 `paperbase ingest --batch` 的薄封装脚本（默认附带 `--no-graph` 跳过建图，仍在批量末尾刷新一次本地全文索引）。
 
 ---
 
