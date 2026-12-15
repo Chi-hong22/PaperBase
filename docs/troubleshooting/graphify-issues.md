@@ -126,8 +126,8 @@ uv run paperbase doctor
 
 ## 问题 6：Windows/PowerShell 下外部 Graphify Skill 语法报错或纯 Agent 事后改社区名
 
-- **命令报错**：如果引用文档出现 `$(cat ...)`、`if [ ! -f ... ]` 或 `rm -f`，使用已在本机适配为 PowerShell 的全局 `/graphify` Skill 副本。
-- **无本地 LLM 时改名**：编辑 `graphify-out/.graphify_labels.json`，保留原社区编号，按 `graph.json` 中节点的 `community` 字段恢复分组，使用 `graphify.report.generate` 重生 `GRAPH_REPORT.md`。无需恢复 Step 9 已清理的 `.graphify_extract.json`。命令边界见 [Graphify 集成指南](../guides/graphify-integration-guide.md#7-图谱查询)。
+- **命令报错**：如果外部 `/graphify` 引用文档出现 `$(cat ...)`、`if [ ! -f ... ]` 或 `rm -f`，直接按 PaperBase Skill 内化的 [graphify_fallback.md](../../skills/paperbase/references/graphify_fallback.md)（PowerShell 兜底片段）执行，无需等待上游修复。
+- **无本地 LLM 时改名**：编辑 `graphify-out/.graphify_labels.json`，保留原社区编号，按 `graph.json` 中节点的 `community` 字段恢复分组，使用 `graphify.report.generate` 重生 `GRAPH_REPORT.md`（可执行片段见 [graphify_fallback.md](../../skills/paperbase/references/graphify_fallback.md#5-纯-agent-事后改社区名无本地-llm)）。无需恢复 Step 9 已清理的 `.graphify_extract.json`。命令边界见 [Graphify 集成指南](../guides/graphify-integration-guide.md#7-图谱查询)。
 
 ## 相关文档
 

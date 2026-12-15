@@ -1,9 +1,10 @@
 # PaperBase Skill - 更新日志
 
-## [2026-12-15] - Graphify 扫描根预警与操作说明
+## [2026-12-15] - Graphify 扫描根预警与 Skill 内化兜底适配
 
 - `preflight` 提前提示 Graphify manifest 路径键异常，`adopt` 为仅有 manifest 前缀键的情况提供扫描根修复指引。
-- 同步 Graphify `0.9.42` 基线、全局 Skill 同步和 PowerShell 适配说明，更新 Zotero item key 持久化说明。
+- 新增 `references/graphify_fallback.md` 并在 `SKILL.md` 中内化外部 `/graphify` 兜底适配（`prune_sources` 只传删除文件、`save_manifest(..., root='.')`、Windows/PowerShell 改写与无本地 LLM 重生社区报告），避免受外部模板滞后或 `graphify install` 覆盖影响。
+- 同步 Graphify `0.9.42` 基线与 Zotero item key 持久化说明。
 
 ## [2026-10-21] - Graphify 安装来源选择与文档同步
 

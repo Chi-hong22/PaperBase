@@ -167,7 +167,7 @@ paperbase graph status                # 查看统计
   - `graph/` 仅发布正式产物（`graph.json`、`GRAPH_REPORT.md`、`manifest.json`、`cost.json`），不再重复复制工作缓存或历史子目录；`library/papers/graphify-out/cache/` 完整保留。
   - 只有 `graph.json` 中实际出现 `source_file` 来源节点的论文才会推进为 `READY`，未在图中出现的保持 `NORMALIZED` 并明确告警。
   - Agent 增量流程若发现旧图与本次扫描根不一致，仍应先停止合并并清理不一致条目后再用 `library/papers` 根重跑。
-  - 工具升级（当前核查基线 Graphify `0.9.42`）或仓库 Skill 更新后，同步本机全局 `/graphify` 与 `/paperbase` Skill。Windows 宿主使用本机全局副本中适配为 PowerShell 的命令。
+  - **外部 `/graphify` 兜底适配（内化于本 Skill，优先于外部模板）**：外部 `/graphify` 模板可能滞后、被 `graphify install` 覆盖，或在 Windows/PowerShell 下残留 Bash 片段；无论外部模板如何编写，在 `library/papers` 下执行图谱流程时均须遵守：`build_merge` 的 `prune_sources` 只传 `deleted_files`（不传 `changed`）且显式传 `root='.'`；`save_manifest` 必须传 `root='.'`（不要手工裁剪前缀键）；遇 Bash 语法（`$(cat ...)`、`if [ ! -f ... ]`、`cp`、`rm -f`、`export`）或无本地 LLM 事后改社区名时，按 `references/graphify_fallback.md` 的 PowerShell 兜底片段执行。工具升级（当前核查基线 Graphify `0.9.42`）或仓库 Skill 更新后仍建议同步本机全局 `/graphify` 与 `/paperbase` Skill。
 - Zotero 元数据优先于 PDF 元数据；PDF 只能补正文或缺失字段，不能覆盖 Zotero 的标题、作者、年份等权威字段。
 - Zotero item key 已持久化到 Manifest 和 Registry。
 - `content_kind=metadata_only/abstract_only`、无有效全文标记或正文不足的论文保持 `NEEDS_REVIEW`，不推进 `READY`；正文级 `content_kind=fulltext` 且长度达标时，可覆盖历史遗留的外层 quality 标记。
@@ -517,6 +517,11 @@ graph:
 - 诊断步骤
 - 解决方案
 - 紧急恢复
+
+**外部 Graphify 兜底适配**：`references/graphify_fallback.md`
+- 覆盖外部 `/graphify` 旧模板与 Bash 残留的 4 条强制约束
+- Windows / PowerShell 可执行增量合并与 `save_manifest(..., root='.')` 片段
+- 无本地 LLM 事后改社区名并基于 `graph.json` 重生 `GRAPH_REPORT.md`
 
 ---
 

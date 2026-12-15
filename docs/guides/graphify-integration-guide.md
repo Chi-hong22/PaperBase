@@ -57,7 +57,7 @@ graphify 0.9.42
 
 核对 0.9.42 的增量模板和安装包源码后确认，`build_merge` 对同一来源执行替换优先于删除，调用时 `prune_sources` 只传已删除文件。`save_manifest(..., root=...)` 按扫描根保存相对路径键，`detect_incremental` 用同一根解析键。`save_semantic_cache` 将来源路径相对化后写入磁盘，读取到内存时按当前扫描根还原。
 
-Windows 主模板 `skill-windows.md` 已使用 PowerShell。0.9.42 打包的 `skills/windows/references/*.md` 仍有 `$(cat ...)`、`if [ ! -f ... ]`、`rm -f` 等 Bash 片段。同步本机全局 `/graphify` Skill 时，在其副本中将这些命令适配为 PowerShell，即可在本机运行。
+Windows 主模板 `skill-windows.md` 已使用 PowerShell。0.9.42 打包的 `skills/windows/references/*.md` 仍有 `$(cat ...)`、`if [ ! -f ... ]`、`rm -f` 等 Bash 片段。PaperBase 已将 Windows/PowerShell 改写、安全 `build_merge`/`save_manifest` 调用与纯 Agent 社区改名步骤内化到 [skills/paperbase/references/graphify_fallback.md](../../skills/paperbase/references/graphify_fallback.md)，同步本机全局 `/graphify` 时也可在副本中同步适配。
 
 ## 3. Graphify 是什么
 
