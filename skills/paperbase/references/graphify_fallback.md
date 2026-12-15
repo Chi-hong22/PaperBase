@@ -27,15 +27,18 @@ $py | Out-File -FilePath graphify-out\.graphify_python -Encoding utf8 -NoNewline
 
 ## 3. Bash → PowerShell 速查替换表
 
-遇到外部 `/graphify` 文档（包括 `0.9.42` 打包的 `skills/windows/references/*.md`）中的以下 Bash 写法时，按右侧直接改写：
+遇到外部 `/graphify` 文档（包括非 Windows 平台主模板如 `skill-pi.md`/`skill-codex.md`，以及 `0.9.42` 打包的 `skills/windows/references/*.md`）中的以下 Bash 写法时，按右侧直接改写：
 
 | 外部模板中的 Bash 写法 | Windows / PowerShell 兜底写法 |
 |---|---|
+| `which graphify` / `python3`（解释器检测） | 改用第 2 节 `resolveGraphifyRuntime().python` 写入 `graphify-out\.graphify_python` |
+| `mkdir -p <dir>` | `New-Item -ItemType Directory -Force -Path <dir> \| Out-Null` |
 | `$(cat graphify-out/.graphify_python) -c "..."` | `@'` + 多行 Python（双引号不加 `\` 转义）+ `'@ \| & (Get-Content graphify-out\.graphify_python) -` |
 | `$(cat graphify-out/.graphify_python) -m <mod> ...` | `& (Get-Content graphify-out\.graphify_python) -m <mod> ...` |
 | `if [ ! -f <path> ]; then ... fi` | `if (-not (Test-Path <path>)) { ... }` |
 | `cp <a> <b>` | `Copy-Item <a> <b>` |
 | `rm -f <files>` | `Remove-Item -Force -ErrorAction SilentlyContinue <files>` |
+| `find <dir> -maxdepth 1 -name '<pat>' -delete` | `Get-ChildItem <dir> -Filter '<pat>' -File -ErrorAction SilentlyContinue \| Remove-Item -Force` |
 | `export GRAPHIFY_WHISPER_MODEL=base` | `$env:GRAPHIFY_WHISPER_MODEL = "base"` |
 
 ## 4. 增量合并与保存 manifest 安全片段（PowerShell）
