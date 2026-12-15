@@ -205,11 +205,14 @@ def adopt_graphify_output(library_dir: Path, graph_dir: Path) -> dict:
         return {"success": False, "output": "", "error": f"无法读取 Graphify manifest.json ({exc})"}
 
     if prefixed_keys:
-        source_errors.insert(
-            0,
-            f"manifest.json 含目录前缀键 {len(prefixed_keys)} 项，"
-            f"裸键与前缀键重复 {len(duplicate_stems)} 项",
-        )
+        manifest_issue = format_graph_manifest_path_issue(prefixed_keys, duplicate_stems)
+        if not source_errors:
+            return {
+                "success": False,
+                "output": "",
+                "error": f"{manifest_issue}，不符合 library/papers 扫描根约束。{GRAPH_MANIFEST_REWRITE_GUIDANCE}",
+            }
+        source_errors.insert(0, manifest_issue)
     if source_errors:
         details = "；".join(source_errors[:3])
         remaining = len(source_errors) - 3
@@ -297,6 +300,13 @@ def graph_manifest_path_issues(manifest_json: Path) -> tuple[set[str], set[str]]
     bare_stems = {Path(key).stem for key in data.keys() - prefixed}
     prefixed_stems = {Path(key.replace("\\", "/")).stem for key in prefixed}
     return prefixed, bare_stems & prefixed_stems
+
+
+GRAPH_MANIFEST_REWRITE_GUIDANCE = "请在 library/papers 下使用同步后的新版 Graphify skill，以 save_manifest(..., root='.') 重写，请勿手工裁剪键名。"
+
+
+def format_graph_manifest_path_issue(prefixed_keys: set[str], duplicate_stems: set[str]) -> str:
+    return f"manifest.json 含目录前缀键 {len(prefixed_keys)} 项，裸键与前缀键重复 {len(duplicate_stems)} 项"
 
 
 def _validate_canonical_graph_sources(graph_json: Path, papers_dir: Path) -> list[str]:

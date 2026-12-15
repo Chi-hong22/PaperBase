@@ -29,6 +29,8 @@ paperbase ingest paper.pdf
 
 所有 Agent 增量步骤必须把 `library/papers` 作为唯一扫描根：先切工作目录到本机 `library/papers`，再运行 `/graphify`；detect、semantic cache、`build_merge(root=...)` 与 `save_manifest(root=...)` 不得混用 PaperBase 仓库根；否则同一 Canonical 会产生两种 `source_file` 身份。`paperbase graph adopt` 已在代码级拒绝含目录前缀的 `source_file` 与 `manifest.json` 混用路径键；历史问题排查见 [Graphify 故障排查](troubleshooting/graphify-issues.md#问题-5增量合并出现路径根告警或节点碰撞)。
 
+工具升级（当前核查基线为 Graphify `0.9.42`）或仓库 Skill 更新后，同步本机全局 `/graphify` 与 `/paperbase` Skill。`paperbase graph preflight` 会提前提示 `library/papers/graphify-out/manifest.json` 的目录前缀键或读取异常，预检仍可完成。
+
 ### 跳过后续处理：--no-graph
 
 使用 `--no-graph` 仅跳过本次图谱更新或交接，仍会刷新本地全文索引（`index/fts.db`）：

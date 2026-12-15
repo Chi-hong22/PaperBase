@@ -423,17 +423,32 @@ def test_adopt_rejects_prefixed_source_file_and_manifest_path_drift(tmp_path):
     assert result["success"] is False
     assert "前缀" in result["error"]
 
-    (graphify_out / "graph.json").write_text(
-        json.dumps({"nodes": [{"id": "n1", "source_file": "p_example.md"}], "links": []}),
-        encoding="utf-8",
-    )
     (graphify_out / "manifest.json").write_text(
         json.dumps({"p_example.md": 1.0, "library/papers/p_example.md": 2.0}),
         encoding="utf-8",
     )
+    combined_result = adopt_graphify_output(library_dir, graph_dir)
+    assert combined_result["success"] is False
+    combined_error = combined_result["error"]
+    assert combined_error.startswith("Graphify 输出违反 Canonical Markdown 唯一来源约束:")
+    assert "manifest.json 含目录前缀键 1 项" in combined_error
+    assert "source_file 含目录前缀 library/papers/p_example.md" in combined_error
+    assert "将 PDF/URL 转为 Canonical Markdown" in combined_error
+
+    (graphify_out / "graph.json").write_text(
+        json.dumps({"nodes": [{"id": "n1", "source_file": "p_example.md"}], "links": []}),
+        encoding="utf-8",
+    )
     manifest_result = adopt_graphify_output(library_dir, graph_dir)
     assert manifest_result["success"] is False
-    assert "manifest.json" in manifest_result["error"]
+    manifest_error = manifest_result["error"]
+    assert "manifest.json" in manifest_error
+    assert "目录前缀键 1 项" in manifest_error
+    assert "裸键与前缀键重复 1 项" in manifest_error
+    assert "save_manifest(..., root='.')" in manifest_error
+    assert "请勿手工裁剪键名" in manifest_error
+    assert "library/papers 扫描根约束" in manifest_error
+    assert "将 PDF/URL 转为 Canonical Markdown" not in manifest_error
 
 
 def test_graph_source_storage_ids_includes_hyperedges_and_skips_ref_nodes():

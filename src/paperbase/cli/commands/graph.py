@@ -6,9 +6,12 @@ import click
 from rich.console import Console
 
 from paperbase.adapters.graphify_adapter import (
+    GRAPH_MANIFEST_REWRITE_GUIDANCE,
     adopt_graphify_output,
     extract_graph_source_storage_ids,
+    format_graph_manifest_path_issue,
     get_graph_stats,
+    graph_manifest_path_issues,
     run_graphify,
 )
 from paperbase.adapters.graphify_runtime import GraphifyUnavailable, resolveGraphifyRuntime
@@ -88,7 +91,8 @@ def _check_graph_root_hygiene(base_dir: Path) -> list[str]:
             "正确输出位置是 library/papers/graphify-out/，建议删除该目录"
         )
 
-    marker_path = base_dir / "library" / "papers" / "graphify-out" / ".graphify_root"
+    graphify_out = base_dir / "library" / "papers" / "graphify-out"
+    marker_path = graphify_out / ".graphify_root"
     if marker_path.is_file():
         try:
             marker_text = marker_path.read_text(encoding="utf-8").strip()
@@ -103,6 +107,17 @@ def _check_graph_root_hygiene(base_dir: Path) -> list[str]:
             warnings.append(
                 f"扫描根标记 .graphify_root 指向其他主机路径（{marker_text}）："
                 f"本机应为 {expected_root}；下次 Graphify skill 运行会自动重写"
+            )
+
+    try:
+        prefixed_keys, duplicate_stems = graph_manifest_path_issues(graphify_out / "manifest.json")
+    except (OSError, ValueError) as exc:
+        warnings.append(f"无法读取 library/papers/graphify-out/manifest.json（{exc}）")
+    else:
+        if prefixed_keys:
+            warnings.append(
+                f"library/papers/graphify-out/{format_graph_manifest_path_issue(prefixed_keys, duplicate_stems)}。"
+                f"paperbase graph adopt 会拒绝接纳。{GRAPH_MANIFEST_REWRITE_GUIDANCE}"
             )
     return warnings
 

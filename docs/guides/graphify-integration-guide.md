@@ -1,6 +1,6 @@
 # Graphify 技术参考
 
-最后更新：2026-10-21（独立工具命令的历史核查日期在对应段落保留）
+最后更新：2026-12-15
 
 本文档只介绍 Graphify。它存放在当前项目中，是为了后续做接口对接、工具调用和工作流设计时，有一份本地可读的技术依据，不再临时猜测或依赖上网搜索。
 
@@ -34,17 +34,13 @@
 | Codex skill | `~/.codex/skills/graphify/SKILL.md` | Agent 模式 `/graphify` 工作流 |
 | Agents skill | `~/.agents/skills/graphify/SKILL.md` | 其他 agent 环境中的同类工作流 |
 
-以下为 2026-07-08 核查记录，不作为当前选中版本的断言；2026-10-21 本机运行环境检查确认 uv Graphify 0.9.42 可用：
-
-```powershell
-graphify --version
-```
-
-输出：
+2026-12-15 通过 uv 工具环境的 Python 执行 `python -m graphify --version` 和 `python -m graphify --help`，确认现行基线为：
 
 ```text
-graphify 0.9.10
+graphify 0.9.42
 ```
+
+2026-07-08 曾核查 Graphify 0.9.10。
 
 本机 `graphify --help` 已确认包含：
 
@@ -58,6 +54,10 @@ graphify 0.9.10
 - `label <path>`
 - `benchmark [graph.json]`
 - `export callflow-html`
+
+核对 0.9.42 的增量模板和安装包源码后确认，`build_merge` 对同一来源执行替换优先于删除，调用时 `prune_sources` 只传已删除文件。`save_manifest(..., root=...)` 按扫描根保存相对路径键，`detect_incremental` 用同一根解析键。`save_semantic_cache` 将来源路径相对化后写入磁盘，读取到内存时按当前扫描根还原。
+
+Windows 主模板 `skill-windows.md` 已使用 PowerShell。0.9.42 打包的 `skills/windows/references/*.md` 仍有 `$(cat ...)`、`if [ ! -f ... ]`、`rm -f` 等 Bash 片段。同步本机全局 `/graphify` Skill 时，在其副本中将这些命令适配为 PowerShell，即可在本机运行。
 
 ## 3. Graphify 是什么
 
@@ -362,6 +362,10 @@ graphify label <path>
 graphify benchmark graph.json
 ```
 
+事后重命名社区时，`graphify label .` 会调用已配置的 LLM 后端重新命名并生成报告。`graphify cluster-only . --no-viz` 会基于已有 `graph.json` 重新聚类并生成报告，跳过 HTML。它独立完成该流程，执行后不要重跑 Skill 的 Step 5–9。
+
+纯 Agent 模式下，如果 Step 9 已清理中间文件，可直接改 `graphify-out/.graphify_labels.json` 中的社区名称。载入现有 `graph.json`，按节点的 `community` 字段恢复社区分组并保留编号，把图、分组和新名称传给 `graphify.report.generate`，重生 `graphify-out/GRAPH_REPORT.md`。社区统计可从现有图计算，语料规模和历史调用用量可沿用原报告。无需长期保留 `.graphify_extract.json`。
+
 查询原则：
 
 - 查询应基于已有 graph。
@@ -558,7 +562,7 @@ Agent 模式支持跳过 HTML 可视化：
 
 含义是跳过 visualization，只保留报告和 JSON 等非 HTML 图谱数据。Graphify skill 明确说明默认会生成 HTML，除非传入 `--no-viz`。
 
-2026-07-08 核查的 Graphify 0.9.10 CLI 中，`cluster-only` 也暴露了 `--no-viz`：
+Graphify 0.9.42 的 CLI 帮助确认 `cluster-only` 支持 `--no-viz`：
 
 ```powershell
 graphify cluster-only <path> --no-viz

@@ -119,9 +119,15 @@ uv run paperbase doctor
 3. 合并前备份旧 `graph.json`；
 4. 接纳前验证来源集合只含活动 `p_*.md`，且不存在 PDF、URL、`p_xxx.md`/`library/papers/p_xxx.md` 混合形式；
 5. 出现根不一致时停止接纳、恢复旧图，再用正确根重新合并；
-6. `paperbase graph preflight` 会早期警告仓库根游离 `graphify-out/` 或指向异机的 `.graphify_root`；本机路径类文件（`.graphify_root`、`.graphify_python`、`cache/stat-index.json`）已从 Syncthing 同步中排除。
+6. `paperbase graph preflight` 会提前提示仓库根游离 `graphify-out/`、指向异机的 `.graphify_root`，以及 `library/papers/graphify-out/manifest.json` 含目录前缀键或无法读取。本机路径类文件（`.graphify_root`、`.graphify_python`、`cache/stat-index.json`）已从 Syncthing 同步中排除。
+7. 升级 Graphify 后同步本机全局 `/graphify` Skill。旧版流程（如 `0.8.35`）可能漏传 `root='.'`，或把 `changed` 传给只应接收删除文件的 `prune_sources`。修复时在 `library/papers` 下用新版 Skill 以 `save_manifest(..., root='.')` 重写。不要用脚本硬剥离键前缀，裸键和带前缀键可能指向同一篇论文。
 
 **未来修复**：权威工单为 `.scratch/graphify-scan-root-consistency/issues/01-enforce-scan-root-consistency.md`。代码应在写图前比较持久化扫描根与本次根，不一致时直接失败，并增加对应回归测试。
+
+## 问题 6：Windows/PowerShell 下外部 Graphify Skill 语法报错或纯 Agent 事后改社区名
+
+- **命令报错**：如果引用文档出现 `$(cat ...)`、`if [ ! -f ... ]` 或 `rm -f`，使用已在本机适配为 PowerShell 的全局 `/graphify` Skill 副本。
+- **无本地 LLM 时改名**：编辑 `graphify-out/.graphify_labels.json`，保留原社区编号，按 `graph.json` 中节点的 `community` 字段恢复分组，使用 `graphify.report.generate` 重生 `GRAPH_REPORT.md`。无需恢复 Step 9 已清理的 `.graphify_extract.json`。命令边界见 [Graphify 集成指南](../guides/graphify-integration-guide.md#7-图谱查询)。
 
 ## 相关文档
 

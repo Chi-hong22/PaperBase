@@ -162,12 +162,14 @@ paperbase graph status                # 查看统计
 
 **Canonical-only 图谱约束（skill 侧操作细节）**：
 - **Canonical-only 与扫描根护栏（代码级强校验）**：
+  - `paperbase graph preflight` 会提前提示仓库根游离 `graphify-out/`、指向异机的 `.graphify_root`，以及 `library/papers/graphify-out/manifest.json` 含目录前缀键或无法读取。
   - `paperbase graph adopt` 已在代码级硬校验 `graph.json` 的 `source_file` 与 `manifest.json` 键不得含目录前缀或混用 `p_xxx.md` 与 `library/papers/p_xxx.md`；违反时拒绝整批投影。
   - `graph/` 仅发布正式产物（`graph.json`、`GRAPH_REPORT.md`、`manifest.json`、`cost.json`），不再重复复制工作缓存或历史子目录；`library/papers/graphify-out/cache/` 完整保留。
   - 只有 `graph.json` 中实际出现 `source_file` 来源节点的论文才会推进为 `READY`，未在图中出现的保持 `NORMALIZED` 并明确告警。
   - Agent 增量流程若发现旧图与本次扫描根不一致，仍应先停止合并并清理不一致条目后再用 `library/papers` 根重跑。
+  - 工具升级（当前核查基线 Graphify `0.9.42`）或仓库 Skill 更新后，同步本机全局 `/graphify` 与 `/paperbase` Skill。Windows 宿主使用本机全局副本中适配为 PowerShell 的命令。
 - Zotero 元数据优先于 PDF 元数据；PDF 只能补正文或缺失字段，不能覆盖 Zotero 的标题、作者、年份等权威字段。
-- Zotero item key 当前只存在于摄入运行时，尚未持久化到 Manifest/Registry；不要声称可稳定反查。权威工单为 `.scratch/zotero-item-key-provenance/issues/01-persist-zotero-item-key.md`（`TD-ZOTERO-001`，`Status: open`）。
+- Zotero item key 已持久化到 Manifest 和 Registry。
 - `content_kind=metadata_only/abstract_only`、无有效全文标记或正文不足的论文保持 `NEEDS_REVIEW`，不推进 `READY`；正文级 `content_kind=fulltext` 且长度达标时，可覆盖历史遗留的外层 quality 标记。
 - `BLOCKED` 论文不属于可重试候选：增量检测跳过它，`.graphifyignore` 也必须排除其 Canonical；解除阻塞后再恢复扫描。
 - Graphify 产物若含 `.pdf`、URL 或 `external_pdf:` 证据，`paperbase graph adopt` 会拒绝整批投影，避免污染现有图谱。
@@ -565,4 +567,4 @@ graph:
 
 ---
 
-**版本**: v1.5 | **架构**: Agent-first 并行语义建图 + 扫描根一致性护栏 + 视觉返工重审入口 | **更新**: 2026-09-12
+**版本**: v1.5 | **架构**: Agent-first 并行语义建图 + 扫描根一致性护栏 + 视觉返工重审入口 | **更新**: 2026-12-15

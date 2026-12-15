@@ -384,6 +384,39 @@ def test_graph_preflight_hygiene_clean_has_no_warning(tmp_path):
     assert "环境警告" not in result.output
 
 
+@pytest.mark.parametrize(
+    ("manifest_text", "warning_details"),
+    [
+        pytest.param(
+            '{"p_example.md": 1.0, "library/papers/p_example.md": 2.0}',
+            (
+                "目录前缀键 1 项",
+                "裸键与前缀键重复 1 项",
+                "paperbase graph adopt 会拒绝接纳",
+                "save_manifest(..., root='.')",
+            ),
+            id="prefixed-keys",
+        ),
+        pytest.param('{"p_example.md":', ("无法读取",), id="invalid-json"),
+        pytest.param('{"p_example.md": 1.0}', (), id="bare-keys"),
+    ],
+)
+def test_graph_preflight_manifest_hygiene(tmp_path, manifest_text, warning_details):
+    graphify_out = tmp_path / "library" / "papers" / "graphify-out"
+    graphify_out.mkdir(parents=True)
+    (graphify_out / "manifest.json").write_text(manifest_text, encoding="utf-8")
+
+    result = CliRunner().invoke(main, ["--base-dir", str(tmp_path), "graph", "preflight"])
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    assert ("环境警告" in output) == bool(warning_details)
+    if warning_details:
+        assert "manifest.json" in output
+        for detail in warning_details:
+            assert detail in output
+
+
 def test_graph_update_stops_before_graphify_for_blocked_canonical(monkeypatch, tmp_path):
     """质量门失败时保留旧图谱，避免把 metadata-only 送入 Graphify。"""
     pdf_path = Path(__file__).parents[1] / "fixtures" / "sample_liu2025.pdf"
