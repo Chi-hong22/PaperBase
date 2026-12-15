@@ -176,7 +176,7 @@ class SearchEngine:
 
             return results[:limit]
 
-        except sqlite3.OperationalError as e:
+        except sqlite3.OperationalError:
             # 查询语法错误，返回空结果
             return []
 
@@ -289,3 +289,20 @@ class SearchEngine:
         with closing(sqlite3.connect(index_path, timeout=5.0)) as conn:
             rows = conn.execute("SELECT DISTINCT paper_id FROM chunks_fts").fetchall()
         return {row[0] for row in rows if row[0]}
+
+    @staticmethod
+    def remove_paper(index_path: Path, paper_id: str) -> int:
+        """从现有 FTS5 索引删除论文分块，返回删除行数。"""
+        if not index_path.is_file():
+            return 0
+
+        index_uri = f"{index_path.absolute().as_uri()}?mode=rw"
+        with closing(sqlite3.connect(index_uri, uri=True, timeout=5.0)) as conn:
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks_fts'"
+            ).fetchone()
+            if table is None:
+                return 0
+            cursor = conn.execute("DELETE FROM chunks_fts WHERE paper_id = ?", (paper_id,))
+            conn.commit()
+            return cursor.rowcount

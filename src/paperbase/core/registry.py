@@ -3,12 +3,13 @@
 使用 SQLite 存储论文索引和状态
 """
 
-import sqlite3
 import json
 import logging
+import sqlite3
 from pathlib import Path
-from paperbase.utils.timestamp import now_iso8601
+
 from paperbase.schemas.manifest import PaperState
+from paperbase.utils.timestamp import now_iso8601
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +177,15 @@ class PaperRegistry:
         cursor = self.conn.execute(
             "SELECT * FROM papers WHERE title = ?",
             (title,)
+        )
+        row = cursor.fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def find_by_storage_id(self, storage_id: str) -> dict | None:
+        """通过 Storage ID 查找论文"""
+        cursor = self.conn.execute(
+            "SELECT * FROM papers WHERE storage_id = ?",
+            (storage_id,)
         )
         row = cursor.fetchone()
         return self._row_to_dict(row) if row else None

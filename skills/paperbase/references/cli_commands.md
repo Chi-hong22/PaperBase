@@ -294,46 +294,25 @@ paperbase doctor
 
 ### remove - 删除论文
 
-永久删除论文（不可逆）。
+按 Paper ID 或 Storage ID（目录名 `p_xxx`）永久删除论文。未登记在 Registry 的残留目录也可删除，例如 `blocked` 或 `failed_*` 状态留下的目录。若 manifest 缺失或损坏，请传入 Storage ID。
 
 ```bash
-paperbase remove <paper_id>                # 删除（默认非交互）
-paperbase remove <paper_id> --interactive  # 启用交互模式（需确认）
-paperbase remove <paper_id> -i             # 短参数
-paperbase remove <paper_id> --yes          # 已废弃，保留向后兼容
-paperbase remove <paper_id> --force        # 已废弃，保留向后兼容
+paperbase remove "doi:10.1038/nature12373"  # 按 Paper ID 删除
+paperbase remove p_b51845d13b73            # 按 Storage ID 删除
+paperbase remove p_b51845d13b73 -i         # 交互式删除
 ```
 
-**行为变更**：
-- **默认模式**：直接删除，无需确认（适合自动化）
-- **交互模式**：使用 `--interactive` / `-i` 启用确认提示（适合手动操作）
-- **已废弃参数**：`--yes` / `-y` / `--force` / `-f` 保留向后兼容，但不再推荐使用
+默认直接删除。使用 `--interactive` / `-i` 时，输入提示中显示的 Paper ID 确认。若未入库且无法从 manifest 读取 Paper ID，则输入提示中的 Storage ID。保留 `--yes` / `-y` 和 `--force` / `-f` 供旧脚本使用。
 
-**警告**：此操作将：
-- 删除论文目录（`p_xxx/`）
-- 删除 canonical markdown（`p_xxx.md`）
-- 删除 source PDF（如果是孤立的）
-- 删除 registry 记录
-- **不会自动更新图谱**（需手动运行 `graph update --force`）
+删除时会将 `.visual-auto-audit/` 自动移到 `library/audits-stash/<storage_id>/`，供重摄入同一 PDF 时复用。命令还会删除论文目录和同名 Canonical Markdown、清理 Registry 记录，并在 Paper ID 可确定时清理 `index/fts.db` 中该论文的分块。仍被其他论文引用的源 PDF 会保留。
 
-**重要**：删除后图谱中仍保留该论文的节点和边关系。这可能导致：
-- 语义查询返回已删除论文的引用
-- 图谱统计数据不准确
-- 关系推理出现死链接
+删除已入图谱的论文后，按提示通过 Agent 增量更新图谱。
 
-**解决方法**：删除论文后，必须运行 `paperbase graph update --force` 重建图谱。
+1. 运行 `paperbase graph preflight`。
+2. 在 `library/papers` 目录运行 `/graphify . --update --no-viz`。
+3. 运行 `paperbase graph adopt`。
 
-**示例**：
-```bash
-# 直接删除（默认非交互）
-paperbase remove "doi:10.1038/nature12373"
-
-# 交互式删除（需确认）
-paperbase remove "arxiv:1706.03762" --interactive
-
-# 删除后重建图谱
-paperbase graph update --force
-```
+手动使用本地 LLM 的备用命令为 `paperbase graph update --force`。未入图谱的论文无需执行图谱更新。
 
 ---
 

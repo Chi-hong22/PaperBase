@@ -281,8 +281,8 @@ Agent:
 ```bash
 paperbase doctor                      # 环境诊断（优先使用 Registry 统计）
 paperbase config show                 # 显示配置
-paperbase remove <paper_id>           # 删除论文（默认非交互；自动 stash 视觉审计缓存）
-paperbase remove <id> --interactive   # 交互式删除（需确认）
+paperbase remove <paper_id|storage_id>                # 删除论文或未入库残留目录，自动暂存视觉审计缓存并清理 FTS 索引（仅已入图谱论文提示 Agent 增量更新）
+paperbase remove <paper_id|storage_id> --interactive  # 按提示输入 Paper ID 或 Storage ID 确认删除
 paperbase sync                        # 同步 Registry 与文件系统
 paperbase sync --dry-run              # 仅查看孤立记录
 ```
