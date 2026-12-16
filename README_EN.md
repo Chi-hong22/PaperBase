@@ -1,620 +1,430 @@
-# PaperBase
-
 <div align="center">
 
-**Transform academic papers into structured knowledge assets**
+# PaperBase
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://img.shields.io/badge/tests-240%20passed-brightgreen.svg)](tests/)
-[![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
-[![Security](https://img.shields.io/badge/security-11%20fixes-orange.svg)](#security-improvements)
+### Build persistent scientific knowledge infrastructure for the AI4S era.
 
-English | [中文文档](README.md)
+*PaperBase — 为 AI4S 构建可持续积累的科研文献知识基础设施。*
+
+<p>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+"></a>
+  <a href="https://github.com/astral-sh/uv"><img src="https://img.shields.io/badge/Package%20Manager-uv-DE5FE9?style=flat-square&logo=uv&logoColor=white" alt="uv"></a>
+  <a href="https://www.sqlite.org/fts5.html"><img src="https://img.shields.io/badge/Retrieval-SQLite%20FTS5%20%2B%20Graphify-0F766E?style=flat-square" alt="SQLite FTS5 + Graphify"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="MIT License"></a>
+</p>
+
+<p>
+  <a href="README.md">简体中文</a> · <strong>English</strong>
+</p>
+
+<p>
+  <a href="#why-paperbase">Why PaperBase</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#common-commands">Commands</a> ·
+  <a href="#ai-agent-integration">AI Agent</a> ·
+  <a href="#documentation">Docs</a> ·
+  <a href="#faq--troubleshooting">FAQ</a>
+</p>
 
 </div>
 
 ---
 
-## 📖 What is PaperBase?
+## Why PaperBase
 
-PaperBase is an **academic paper knowledge base scaffold** designed for the AI era. It solves a critical limitation of traditional reference managers (Zotero, Mendeley): **the inability to transform papers into machine-understandable structured knowledge**.
+Traditional reference managers (Zotero, Mendeley) excel at organizing PDFs, taking reading notes, and inserting citations—but they leave research literature trapped in isolated files and shallow metadata, **unable to compound into machine-readable, graph-connected knowledge assets for AI agents and long-term research**.
 
-When researchers need to extract key concepts from hundreds of papers, trace methodological evolution, or build domain knowledge graphs, existing tools only provide PDF files and metadata. PaperBase provides:
+**PaperBase** is a **scientific literature knowledge base infrastructure** built for the AI4S (AI for Science) era, turning academic papers into structured, traceable, and rebuildable knowledge networks:
 
-- 📝 **Canonical Markdown** with full semantic structure
-- 🔗 **Rebuildable knowledge graph** projections (paper relationship networks)
-- 🔄 **Idempotent processing pipeline** (interruptible, resumable, traceable)
-- 🤖 **AI Agent friendly** (CLI + structured output)
+- **Canonical Markdown as Single Source of Truth**: Every paper is stored as a normalized Markdown file (`library/papers/p_<storage_id>.md`) paired with a state/provenance manifest (`manifest.json`). All indexes and knowledge graphs are rebuildable projections.
+- **Dual-Track Retrieval**: `SQLite FTS5` + Registry deliver fast full-text and metadata filtering, while `Graphify` powers cross-paper concept discovery, topic exploration, and methodological lineage queries.
+- **Idempotent & Traceable Pipeline**: Content-addressed SHA256 PDF deduplication, a two-state lifecycle (`NORMALIZED → READY`), incremental graph updates, and strict Pydantic schema validation.
+- **Agent-Native & Decoupled**: Ships with a clean CLI and a global `/paperbase` skill (for Codex and Claude Code), while keeping ingestion and full-text search completely free of LLM dependencies.
+
+### How It Complements Zotero
+
+| Dimension | Zotero | PaperBase |
+| :--- | :--- | :--- |
+| **Role** | Reference manager (collect, read, annotate, cite) | Knowledge infrastructure (normalize, index, graph, reason) |
+| **Best For** | Managing PDF attachments, reading, Word/LaTeX citations | Tracing method evolution across 100+ papers, semantic graph queries, AI agent corpora |
+| **Recommended Workflow** | **Upstream**: Collect papers & download PDFs in Zotero | **Downstream**: Import via `--zotero-key` / `--zotero-recent` to build a searchable knowledge graph |
+
+> [!TIP]
+> **5-Second Rule**: If you only need reference management and citations, use **Zotero**. When you need structured literature extraction, semantic graphs, and AI agent research workflows, pair **Zotero → PaperBase**.
 
 ---
 
-## ⚡ 5-Minute Overview
+## Architecture
 
-**In One Sentence: Transform PDF papers into machine-understandable knowledge networks**
+### Data Flow Overview
 
-**Core Pipeline:**
+```mermaid
+flowchart LR
+    S["Sources: Zotero / Local PDF / DOI / arXiv"] --> P["Parse & Normalize: Local or OXR Remote"]
+    P --> C["Single Source of Truth: Canonical Markdown + manifest.json"]
+    C --> R["SQLite Registry + FTS5: Metadata & Full-Text Search"]
+    C --> G["Graphify Knowledge Graph: Concepts & Topic Networks"]
+    R --> U["CLI & /paperbase Agent Skill: Dual-Track Routing"]
+    G --> U
+
+    classDef source fill:#EEF2FF,stroke:#4F46E5,color:#1E1B4B
+    classDef truth fill:#ECFDF5,stroke:#059669,color:#064E3B
+    classDef index fill:#F0FDFA,stroke:#0D9488,color:#134E4A
+    classDef entry fill:#FFFBEB,stroke:#D97706,color:#78350F
+
+    class S,P source
+    class C truth
+    class R,G index
+    class U entry
 ```
-PDF → Markdown → Knowledge Graph → Search/Analysis
+
+> [!IMPORTANT]
+> **Source of Truth & Privacy Boundary**
+> - `library/papers/p_<storage_id>.md` is the sole content source of truth, and `library/papers/p_<storage_id>/manifest.json` records state and provenance. `registry/`, `index/`, `graph/`, `chunks.jsonl`, and `references.jsonl` are local derived artifacts that can always be rebuilt.
+> - Real papers, source PDFs, manifests, registry databases, and graph outputs are gitignored and stay strictly local. `library/papers/.graphifyignore` re-includes local `p_*.md` files (`!p_*.md`) for Graphify without risking corpus leakage into Git.
+
+### Simplified State Machine
+
+```mermaid
+flowchart LR
+    N["NORMALIZED · Ingested & Normalized"] --> R["READY · Indexed in Knowledge Graph"]
+
+    classDef norm fill:#EEF2FF,stroke:#4F46E5,color:#1E1B4B
+    classDef ready fill:#ECFDF5,stroke:#059669,color:#064E3B
+
+    class N norm
+    class R ready
 ```
 
-**Difference from Zotero:**
+| State | Kind | Meaning | Trigger / Handling |
+| :--- | :--- | :--- | :--- |
+| `NORMALIZED` | Main | Paper ingested, normalized, and indexed in local FTS5 | `paperbase ingest` |
+| `READY` | Main | Paper indexed in Graphify and ready for semantic queries | Agent `preflight → /graphify → adopt` or `graph update` |
+| `NEEDS_REVIEW` | Exception | Blocked by quality gates (e.g., thin body or missing metadata) | Review and repair before promoting |
+| `BLOCKED` | Exception | Processing blocked (e.g., encrypted PDF); excluded from graph | Resolve root cause and retry |
+| `FAILED_RETRYABLE` / `FAILED_PERMANENT` | Exception | Transient network error or permanent failure (e.g., invalid DOI) | Retry or switch input source |
 
-| Tool | Purpose | Typical Scenario |
-|------|---------|-----------------|
-| **Zotero** | Reference Manager (manage PDFs + citations) | 📚 Reading papers, inserting citations into Word |
-| **PaperBase** | Knowledge Base (extract structured knowledge) | 🔬 Graph visualization, semantic association, deep search |
+### Dual-Track Retrieval: FTS5 vs. Graphify
 
-**5-Second Decision:**
-- ✅ If you only need "organize papers + generate bibliography" → **Use Zotero**
-- ✅ If you need "extract method evolution from 100 papers" → **Use PaperBase**
-- 💡 Both can be combined (PaperBase supports Zotero import)
+| Dimension | SQLite FTS5 + Registry (Fast Locating) | Graphify Knowledge Graph (Relationship Discovery) |
+| :--- | :--- | :--- |
+| **Example Query** | "Papers since 2020 mentioning `bathymetric SLAM`" | "Which papers share core methods or concepts with this paper?" |
+| **Indexed Data** | Full-text inverted index + structured metadata | Cross-paper concepts, topic communities, and relation paths |
+| **Strength** | `O(log N)` lookup, Boolean queries, multi-field filters | Uncovers implicit connections for literature surveys & synthesis |
+| **Local Artifacts** | `index/fts.db` + `registry/papers.db` | `graph/graph.json` |
 
-**Key Concepts:**
-- **Canonical Markdown**: Each paper uses `library/papers/p_<storage_id>.md` as the content source of truth; the sibling directory stores `manifest.json` for state and provenance
-- **Simplified State Machine**: Paper processing has only 2 main states (NORMALIZED after ingestion → READY after graph update), interruptible and resumable
-- **Dual Search System**: SQLite FTS5 for keyword search ("find papers containing 'transformer'"), Graphify for relationship queries ("citation lineage of this paper")
+---
 
-## ✨ Key Features
+## Quick Start
 
-| Feature | Description |
-|---------|-------------|
-| **Canonical Markdown as Source of Truth** | All derived data (graphs, indexes, chunks) can be rebuilt from normalized Markdown files |
-| **Content-Addressed Storage** | PDFs stored by SHA256 hash, eliminating duplication |
-| **Idempotent State Machine** | Paper processing (download → convert → normalize → graph) is interruptible and resumable |
-| **Incremental Graph Updates** | Detect content changes via SHA256 comparison, update only modified papers |
-| **Batch Ingestion Mode** | Delay graph updates until all papers are ingested (3-5x faster) |
-| **Full-Text Search** | SQLite FTS5-powered search with Boolean operators |
-| **Schema Validation** | Pydantic-based strict validation (timestamps, enums, SHA256, ranges) |
-| **Tool Agnostic** | Works with AI agents and traditional scripts alike |
+### 1. Prerequisites & Installation
 
-## 🚀 Quick Start
-
-### Prerequisites
-
-- Python 3.11+
-- [uv](https://github.com/astral-sh/uv) (Python package manager)
-- Git
-
-### Installation
+**Requirements**: Python 3.11+, Git, and [uv](https://github.com/astral-sh/uv) (recommended).
 
 ```bash
-# Clone the repository
+# Clone the repository and install dependencies
 git clone https://github.com/Chi-hong22/PaperBase.git
 cd PaperBase
-
-# Install dependencies
 uv sync
 
-# Install global tools
-uv tool install graphifyy           # Knowledge graph builder (required)
-uv tool install zotero-mcp-server  # Zotero integration (optional)
+# Install standalone external tools (kept outside project dependencies)
+uv tool install graphifyy            # Knowledge graph builder (required for graph features)
+uv tool install zotero-mcp-server    # Zotero integration (recommended primary source)
 
-# Verify installation
-graphify --version
-uv run paperbase --help
+# Optional: online fetching via DOI / arXiv / URL
+uv tool install git+https://github.com/Dictation354/paper-fetch-skill.git
+
+# Recommended: set PAPERBASE_LIBRARY so PaperBase works from any directory
+# Linux / macOS:
+export PAPERBASE_LIBRARY="/path/to/PaperBase"
+# Windows PowerShell:
+$env:PAPERBASE_LIBRARY = "C:\path\to\PaperBase"
+
+# Verify environment & Graphify runtime
+uv run paperbase doctor
+uv run paperbase graph runtime
 ```
 
-### Select the Graphify installation
+<details>
+<summary>Expand: Installing uv & pip fallback</summary>
 
-Run `uv run paperbase graph runtime` to inspect available installations and the selected source, version and Python. `uv run` starts PaperBase; it does not itself select uv Graphify.
-
-```powershell
-uv run paperbase --graphify-source auto graph runtime
-uv run paperbase --graphify-source uv graph update --incremental
-uv run paperbase --graphify-source local --graphify-python 'C:\path\to\python.exe' graph runtime
-```
-
-Global options go before the subcommand. `auto` prefers a verified local installation, then an existing uv tool. Explicit selection fails without installing or switching sources. Use `PAPERBASE_GRAPHIFY_SOURCE` for the session default, and optionally `PAPERBASE_GRAPHIFY_PYTHON` or `PAPERBASE_GRAPHIFY_COMMAND` for a local target; command-line options take precedence. The latter two are mutually exclusive. Direct external `/graphify` calls require the host to adopt the selected Python. See the [installation guide](docs/installation.md#先检查已有安装再选择来源).
-
-### Ingest Your First Paper
+**Install uv:**
 
 ```bash
-# Ingest a paper (using open-access arXiv paper as example)
-uv run paperbase ingest "arxiv:1706.03762"
+# Linux / macOS
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# Windows PowerShell
+powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-**Expected Output:**
-```
-[2024-07-07 15:30:01] Fetching paper metadata...
-[2024-07-07 15:30:03] Downloading PDF (2.1 MB)...
-[2024-07-07 15:30:08] Converting PDF to Markdown...
-[2024-07-07 15:30:15] Normalizing structure...
-[2024-07-07 15:30:16] ✓ Paper ingested successfully
-
-Paper ID:    arxiv:1706.03762
-Storage ID:  p_a7f3b2c1d4e5
-State:       NORMALIZED
-Title:       Attention Is All You Need
-Location:    library/papers/p_a7f3b2c1d4e5.md
-
-Next steps:
-  - View paper: cat library/papers/p_a7f3b2c1d4e5.md
-  - Search: uv run paperbase search "attention mechanism"
-  - Build graph: run `paperbase graph preflight`, then `/graphify . --update --no-viz` from your library/papers directory, then `paperbase graph adopt`
-```
-
-**Try More Operations:**
+**Fallback with pip:**
 
 ```bash
-# Check paper status
-uv run paperbase status "arxiv:1706.03762"
-
-# Search content
-uv run paperbase search "attention mechanism"
-
-# Recommended agent workflow
-uv run paperbase graph preflight
-# In a Graphify-enabled agent, from your library/papers directory: /graphify . --update --no-viz
-uv run paperbase graph adopt
-
-# Remove paper (hard delete, needs confirmation)
-uv run paperbase remove "arxiv:1706.03762"
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -e .
 ```
 
-Papers are stored as flat Canonical files under `library/papers/p_<storage_id>.md`, with state and provenance under the sibling `library/papers/p_<storage_id>/manifest.json`.
+</details>
 
-## 📂 Repository Structure
+> [!NOTE]
+> **Selecting a Graphify runtime**: `paperbase graph runtime` defaults to `auto` (verified local installation first, then existing `uv` tool). Place global options **before** the subcommand, e.g. `uv run paperbase --graphify-source uv graph runtime` or `uv run paperbase --graphify-source local --graphify-python 'C:\path\to\python.exe' graph runtime`. You can also set `PAPERBASE_GRAPHIFY_SOURCE`, `PAPERBASE_GRAPHIFY_PYTHON`, or `PAPERBASE_GRAPHIFY_COMMAND`. See the [installation guide](docs/installation.md#先检查已有安装再选择来源) and [Graphify troubleshooting](docs/troubleshooting/graphify-issues.md#选择-graphify-安装来源).
 
-```
-paperbase/
-├── library/                   # Knowledge base
-│   ├── sources/pdf/          # Content-addressed PDF storage (SHA256)
-│   ├── papers/               # Normalized papers
-│   │   ├── p_<storage_id>.md # Canonical Markdown (content source of truth)
-│   │   └── p_<storage_id>/  # Per-paper state and assets
-│   │       ├── manifest.json # State and provenance
-│   │       ├── chunks.jsonl  # Search chunks (derived)
-│   │       └── references.jsonl # Structured citations (derived)
-│   ├── collections/          # User collections
-│   └── notes/                # User notes
-├── registry/                 # SQLite query index (derived)
-├── graph/                    # Graphify knowledge graph (derived)
-├── src/paperbase/           # Python package
-├── skills/paperbase/        # Global AI agent skill
-└── tests/                    # Test suite
-```
+### 2. Ingest, Search, and Graph in 3 Steps
 
-**Important**: `library/papers/p_<storage_id>.md` is the content source of truth, while the sibling `manifest.json` records state and provenance. Registry, graph, chunks, and references are local projections.
-
-**Privacy boundary**: Real paper content, PDFs, manifests, registry data, and graph artifacts remain local and are ignored by Git. The tracked `.graphifyignore` re-includes local `p_*.md` files for Graphify, so local graph construction does not require committing the corpus.
-
-## 🎯 Use Cases
-
-| Use Case | Description |
-|----------|-------------|
-| **Personal Knowledge Base** | Build a searchable, graph-based academic library |
-| **AI Agent Data Source** | Provide structured paper data for LLM applications |
-| **Team Collaboration** | Share code, schemas, and workflows without committing the private paper corpus |
-| **Domain Knowledge Graph** | Analyze citation networks and methodological evolution |
-
-## 📋 Usage
-
-### LLM Configuration (for Graphify)
-
-PaperBase core functions (ingest, convert, SQLite FTS5 search) **do not require LLM**. The recommended agent workflow uses the host agent/Graphify skill for semantic extraction; only headless `paperbase graph update` reads the local LLM configuration.
-
-**Graphify knowledge graph is a required component of PaperBase**, and LLM configuration is used to pass environment variables to Graphify.
-
-If you have already configured Graphify's LLM via system environment variables (e.g., `OPENAI_API_KEY`), you can skip this step.
-
-#### **Configuration Steps (when needed)**
-
-**1. Create environment variable file**
 ```bash
-# Copy example config
-cp .env.example .env
-
-# Edit .env
-nano .env
-```
-
-**2. Set environment variables**
-```bash
-# .env file content
-PAPERBASE_LLM_BASE_URL="https://api.openai.com/v1"
-PAPERBASE_LLM_API_KEY="sk-..."
-PAPERBASE_LLM_MODEL="gpt-4o-mini"
-```
-
-**3. Verify the headless fallback**
-```bash
-# Reads config/paperbase.yaml
-uv run paperbase graph update
-```
-
-See [`.env.example`](.env.example) and [docs/guides/graphify-integration-guide.md](docs/guides/graphify-integration-guide.md) for details.
-
----
-
-### External Tool Integration (Optional)
-
-PaperBase supports external tool integration for extended capabilities:
-
-#### 1. paper-fetch-skill (Online Paper Fetching)
-
-For fetching structured metadata and full text via DOI, arXiv ID, or paper URL.
-
-**Installation**:
-```bash
-# Visit the project repository and follow installation instructions
-# https://github.com/Dictation354/paper-fetch-skill
-```
-
-After installation, `paperbase ingest` accepts online identifiers:
-```bash
-uv run paperbase ingest "10.1038/s41586-026-10265-5"
-uv run paperbase ingest "arxiv:2301.07041"
-```
-
-Local PDFs don't need this tool:
-```bash
+# Step 1: Ingest a paper (Zotero recommended; local PDF / arXiv / DOI also supported)
+uv run paperbase ingest --zotero-key <ITEM_KEY>
+# Alternatives:
 uv run paperbase ingest --file paper.pdf
+uv run paperbase ingest "arxiv:1706.03762"
+
+# Step 2: Inspect status and run full-text search (available immediately, no LLM needed)
+uv run paperbase status
+uv run paperbase search "attention mechanism" --limit 10
+
+# Step 3: Update the knowledge graph (recommended Agent-first workflow)
+uv run paperbase graph preflight
+# In a Graphify-enabled agent, from library/papers/: /graphify . --update --no-viz
+uv run paperbase graph adopt
 ```
-
-PDF parsing remains local by default. Adding OXR profiles does not upload a file; choose remote parsing in the config or for one call with `--pdf-parser remote`. Remote parsing uploads the full PDF to the configured service chain and does not need a local GPU. See the [remote document parsing guide](docs/remote-document-parsing.md) for setup, failover, and free API limits.
-
-#### 2. Graphify (Knowledge Graph Construction, Required)
-
-**Graphify is a required component** for PaperBase's knowledge graph functionality, used to build and query semantic knowledge graphs and citation networks.
-
-**Installation**:
-```bash
-# Method 1: Global install via uv (recommended)
-uv tool install graphifyy
-
-# Method 2: Visit project repository for instructions
-# https://github.com/Graphify-Labs/graphify
-```
-
-After installation, use graph features:
-```bash
-uv run paperbase graph update
-```
-
-Technical integration docs: [docs/guides/graphify-integration-guide.md](docs/guides/graphify-integration-guide.md)
-
-#### 3. Zotero MCP (Planned Integration)
-
-For integration with Zotero reference manager (coming soon).
-
-**Project URL**: https://github.com/54yyyu/zotero-mcp
 
 ---
+
+## Common Commands
 
 ### Ingest Papers
 
 ```bash
-# Via DOI
-uv run paperbase ingest "10.1038/nature12373"
+# 1. From Zotero (primary workflow; reuses local PDF attachments & deduplication)
+uv run paperbase ingest --zotero-key <ITEM_KEY>
+uv run paperbase ingest --zotero-recent 10
 
-# Via arXiv
+# 2. From local PDF (recommended for paywalled papers; preserves full text & figures)
+uv run paperbase ingest --file paper.pdf
+# Optional: explicit OXR remote parsing (uploads full PDF to configured chain; no local GPU needed)
+uv run paperbase ingest --file paper.pdf --pdf-parser remote
+
+# 3. Online identifiers (requires paper-fetch-skill; full text available for open-access papers)
+uv run paperbase ingest "doi:10.1038/s41586-026-10265-5"
 uv run paperbase ingest "arxiv:2301.07041"
 
-# Local PDF
-uv run paperbase ingest --file paper.pdf
-
-# Batch ingestion (recommended for multiple papers)
-# Unix/Linux/macOS:
-cat > papers.txt << EOF
-/path/to/paper1.pdf
-/path/to/paper2.pdf
-/path/to/paper3.pdf
-EOF
-
+# 4. Batch ingestion (supports mixed local paths, DOIs, arXiv IDs, and URLs)
 uv run paperbase ingest --batch papers.txt
 
-# Windows PowerShell:
-@"
-C:\path\to\paper1.pdf
-C:\path\to\paper2.pdf
-C:\path\to\paper3.pdf
-"@ | Out-File -Encoding UTF8 papers.txt
-
-uv run paperbase ingest --batch papers.txt
-
-# Skip indexing and graph follow-up for this ingest
-uv run paperbase ingest paper.pdf --no-graph
-
-# Explicit local-LLM headless fallback
-uv run paperbase ingest paper.pdf --headless-graph
+# 5. Skip graph handoff only (still refreshes local FTS5 full-text index)
+uv run paperbase ingest --file paper.pdf --no-graph
 ```
 
-### Search and Query
+> [!NOTE]
+> By default, `paperbase ingest` outputs an Agent graph handoff and **never implicitly invokes a local LLM**. Pass `--headless-graph` explicitly if you want ingestion to run local-LLM graph updates directly. See [remote document parsing](docs/remote-document-parsing.md) for OXR setup and limits.
+
+### Search, Query & Maintenance
 
 ```bash
-# View all papers
+# Full-text search with structured filters
+uv run paperbase search "transformer architecture" --limit 20
+uv run paperbase search "SLAM" --year-min 2020 --year-max 2024 --state ready
+uv run paperbase search "threshold" --paper-id "doi:10.1109/tro.2008.2004520"
+uv run paperbase search "navigation" --author "Smith"
+
+# Knowledge graph queries (depth=2 recommended to discover papers via shared concepts)
+uv run paperbase query related "doi:10.48550/arXiv.1706.03762" --depth 2
+uv run paperbase query topic "bathymetric SLAM"
+
+# Status & graph maintenance
 uv run paperbase status
-
-# View papers by state
-uv run paperbase status --state ready
-
-# Full-text search
-uv run paperbase search "transformer architecture" -n 20
-```
-
-### Knowledge Graph
-
-```bash
-# Agent-first semantic processing of Canonical Markdown
-uv run paperbase graph preflight
-# In an Agent (from your library/papers directory): /graphify . --update --no-viz
-uv run paperbase graph adopt
-
-# Local-LLM headless fallback
-uv run paperbase graph update --incremental
-
-# Force rebuild graph
-uv run paperbase graph update --force
-
-# View graph status
+uv run paperbase status --state normalized
 uv run paperbase graph status
+uv run paperbase graph update --incremental   # Manual headless local-LLM fallback
+uv run paperbase graph update --force         # Full graph rebuild
+
+# Remove a paper (accepts Paper ID, Storage ID p_xxx, or orphaned residual dirs; cleans FTS & orphan PDFs)
+uv run paperbase remove "<PAPER_ID_OR_STORAGE_ID>"
+uv run paperbase remove "<PAPER_ID_OR_STORAGE_ID>" --interactive
+
+# Sync, reindex, diagnostics & config
+uv run paperbase sync --dry-run
+uv run paperbase sync
+uv run paperbase index
+uv run paperbase doctor
+uv run paperbase config show
 ```
 
-The semantic Agent only orchestrates and validates extraction. With two or more
-Canonical Markdown files, it must dispatch at least two subagents in parallel;
-a single file is still delegated to a subagent. Lack of subagent support is a
-reported blocker, not an implicit switch to the local LLM fallback.
+<details>
+<summary>Expand: Headless LLM Configuration (only required for manual <code>graph update</code> or <code>--headless-graph</code>)</summary>
 
-## 🤖 AI Agent Integration
+Core PaperBase operations (ingestion, normalization, SQLite FTS5 search) and the **Agent-first graph workflow** do not require local LLM API keys. Only headless `paperbase graph update` reads local LLM settings.
 
-### Global Skill Installation
-
-PaperBase provides a global skill for Claude Code and Codex:
+**Option 1: Environment variables (recommended, highest priority)**
 
 ```bash
-# Unix/Linux/macOS
+# Linux / macOS
+export OPENAI_API_KEY="sk-..."
+export OPENAI_BASE_URL="https://api.openai.com/v1"  # optional
+export OPENAI_MODEL="gpt-4o-mini"                   # optional
+
+# Windows PowerShell
+$env:OPENAI_API_KEY = "sk-..."
+$env:OPENAI_BASE_URL = "https://api.openai.com/v1"
+$env:OPENAI_MODEL = "gpt-4o-mini"
+```
+
+**Option 2: `config/paperbase.yaml` (persistent, supports env var placeholders)**
+
+```yaml
+llm:
+  api_key: ${PAPERBASE_LLM_API_KEY}
+  base_url: ${PAPERBASE_LLM_BASE_URL}
+  model: ${PAPERBASE_LLM_MODEL}
+```
+
+PaperBase maps `llm.*` to Graphify's `OPENAI_*` environment variables at runtime (precedence: system `OPENAI_*` > `config/paperbase.yaml`). Run `uv run paperbase doctor` to verify. See [Graphify integration guide](docs/guides/graphify-integration-guide.md) and [`.env.example`](.env.example).
+
+</details>
+
+---
+
+## AI Agent Integration
+
+PaperBase provides a global `/paperbase` skill for **Codex** and **Claude Code**, automatically resolving your workspace and routing between **structured queries (Registry)** and **semantic queries (Graphify)**:
+
+```bash
+# Linux / macOS
 ./skills/paperbase/install.sh
 
-# Windows (installs to Codex by default)
+# Windows PowerShell (installs to Codex by default; supports claude / both)
 powershell -ExecutionPolicy Bypass -File .\skills\paperbase\install.ps1
 powershell -ExecutionPolicy Bypass -File .\skills\paperbase\install.ps1 -Agent claude
 powershell -ExecutionPolicy Bypass -File .\skills\paperbase\install.ps1 -Agent both
-
-# Or manual installation
-# For Claude Code / Codex:
-cp -r skills/paperbase ~/.claude/skills/
-cp -r skills/paperbase ~/.codex/skills/
 ```
 
-After installation, invoke with `/paperbase` in any AI agent session:
+Usage inside an AI agent session:
 
-```
-/paperbase ingest "10.1038/nature12373"
-/paperbase search "deep learning"
-/paperbase status
-```
-
-See [skills/paperbase/README.md](skills/paperbase/README.md) for details.
-
-## 🏗️ Architecture
-
-### State Machine
-
-Papers are processed through a simplified state machine (defined in `manifest.json`):
-
-```mermaid
-graph LR
-    A[NORMALIZED<br/>Normalized] --> B[READY<br/>Ready]
-    
-    style B fill:#90EE90
-    style A fill:#C5CAE9
+```text
+/paperbase ingest --zotero-recent 5          # Import recent Zotero entries
+/paperbase doi:10.1038/nature12373           # Routed to Registry exact lookup
+/paperbase state:ready                       # List graph-indexed papers
+/paperbase trace bathymetric SLAM evolution  # Routed to Graphify semantic query
 ```
 
-**Main Flow States:**
-
-| State | Description | Triggered By |
-|-------|-------------|--------------|
-| ✨ NORMALIZED | Paper ingested and converted to Canonical Markdown | `paperbase ingest` |
-| 🎉 READY | Added to knowledge graph, ready for semantic queries | `paperbase graph update` |
-
-**Exception States:**
-
-| State | Description |
-|-------|-------------|
-| ⚠️ NEEDS_REVIEW | Requires manual review (e.g., incomplete metadata) |
-| ⏸️ BLOCKED | Processing blocked (e.g., encrypted PDF) |
-| 🔄 FAILED_RETRYABLE | Temporary failure (e.g., network timeout), can retry |
-| ❌ FAILED_PERMANENT | Permanent failure (e.g., DOI doesn't exist) |
-
-**Design Philosophy**:
-- **Canonical Markdown** is the single source of truth, all other data (registry, graph) can be rebuilt from it
-- State machine simplified to 2 main states, reducing complexity
-- See [AGENTS.md](AGENTS.md) for complete state transition rules
-
-### Core Modules
-
-- **`core/identity.py`**: paper_id normalization and storage_id generation
-- **`core/paths.py`**: Path management (with safety validation)
-- **`core/manifest.py`**: State machine and provenance management
-- **`core/normalizer.py`**: Markdown normalizer
-- **`core/registry.py`**: SQLite index (supports context manager)
-- **`core/search_engine.py`**: Full-text search (FTS5)
-- **`adapters/`**: External tool adapters (PDF extraction, conversion, Graphify)
-
-### Retrieval Architecture: Why Both SQLite FTS5 and Knowledge Graph?
-
-**Different purposes, complementary strengths**:
-
-| Dimension | SQLite FTS5 (Full-Text Search) | Graphify (Knowledge Graph) |
-|-----------|-------------------------------|---------------------------|
-| **Search Target** | Find papers containing specific keywords | Discover relationships and paths between papers |
-| **Query Type** | "Find all papers mentioning 'transformer'" | "Find 5 papers closest to this one by citation" |
-| **Indexed Content** | Full text (title, abstract, body) | Relationships (citations, co-authors, topics) |
-| **Query Complexity** | O(log N), inverted index | O(N), graph traversal |
-| **Results** | Document list + matched snippets | Relationship network + path distances |
-| **Typical Use** | Keyword search, Boolean queries, fuzzy matching | Literature review, citation analysis, concept tracing |
-
-**Real-world examples**:
-
-```bash
-# FTS5: "Which papers discuss attention mechanisms?"
-uv run paperbase search "attention mechanism"
-# Returns: List of papers containing these words, ranked by relevance
-
-# Graphify: "What's the research lineage related to the Transformer paper?"
-uv run paperbase query related "doi:10.48550/arXiv.1706.03762" --depth 2
-# Returns: Citation tree, co-citation network
-```
-
-**Why not use only graph?**
-- Graphs excel at relationship queries but not full-text semantic matching
-- Graph traversal is expensive (O(N)) vs FTS5's inverted index (O(log N))
-- Graphs require structured relationships; FTS5 handles arbitrary text
-
-**Why not use only FTS5?**
-- FTS5 returns matching documents but can't discover implicit relationships
-- Can't answer "shortest citation path between these papers"
-- Can't support "domain landscape view" for literature reviews
-
-**Conclusion**:
-- **FTS5 = Fast Locating** ("Find")
-- **Graphify = Relationship Discovery** ("Understand")
-- **Combined = Complete Knowledge Base Capability**
-
-### Design Decisions
-
-**Why not use Zotero directly?**
-- Zotero excels at reference management but isn't ideal for AI agents: difficult to graph, coarse search granularity, uncontrollable schema
-- PaperBase complements Zotero: can import from Zotero via MCP, but stores as structured Markdown
-
-**Why Markdown instead of JSON?**
-- Markdown is friendly to both humans and AI, supports rich text and diagrams, easy version control
-- JSON suits metadata (manifest.json), Markdown suits content (paper.md)
-
-**Why separate PDF storage?**
-- Content-addressed (SHA256) eliminates duplicate storage, same PDF can be referenced by multiple paper metadata
-- Supports multi-source scenarios: same paper may have different versions from arXiv, journal, conference
+See [skills/paperbase/README.md](skills/paperbase/README.md) and [AGENTS.md](AGENTS.md) for details.
 
 ---
 
-## ❓ FAQ
+## Repository Structure
 
-### Q1: I already have Zotero, do I still need PaperBase?
-
-**Depends on use case:**
-
-| Need | Recommended Tool | Reason |
-|------|-----------------|--------|
-| Manage papers, insert citations into Word | Zotero | Core strength of reference managers |
-| Read PDFs, make annotations | Zotero | Built-in PDF reader |
-| **Extract method evolution from 100 papers** | **PaperBase** | Knowledge graph + structured data |
-| **AI Agent paper analysis** | **PaperBase** | Markdown + Schema validation |
-| **Build domain knowledge graph** | **PaperBase** | Graphify relationship queries |
-
-**Best Practice**: Combine both
-- Manage and read papers in Zotero
-- Import to PaperBase via MCP for deep analysis
-
-### Q2: Is Graphify required?
-
-**Yes, it is required**. Graphify is the core component of PaperBase's knowledge graph functionality.
-
-| Feature | Description |
-|---------|-------------|
-| Ingest papers | ✅ Doesn't need Graphify |
-| Keyword search (FTS5) | ✅ Doesn't need Graphify |
-| **Knowledge graph construction** | ❌ **Requires Graphify** |
-| **Citation relationship queries** | ❌ **Requires Graphify** |
-| **Semantic search** | ❌ **Requires Graphify** |
-
-**LLM Configuration Flexibility**:
-- Graphify itself requires an LLM to work
-- You can choose any compatible LLM provider (OpenAI, Anthropic, local models, etc.)
-- Configuration methods: via `config/paperbase.yaml` or system environment variables
-
-**Installation**:
-```bash
-uv tool install graphifyy
+```text
+PaperBase/
+├── src/paperbase/              # Python package (core / schemas / adapters / cli / utils)
+├── config/
+│   └── paperbase.yaml          # Main configuration (paths, adapters, graphify, optional LLM)
+├── library/                    # Knowledge base root (real papers stay local & gitignored)
+│   ├── sources/pdf/            # SHA256 content-addressed PDF pool (deduplicated)
+│   ├── papers/
+│   │   ├── .graphifyignore     # Re-includes local p_*.md & excludes BLOCKED files
+│   │   ├── p_<storage_id>.md   # Canonical Markdown (content source of truth)
+│   │   └── p_<storage_id>/     # Per-paper companion directory
+│   │       ├── manifest.json   # State machine, metadata & provenance
+│   │       ├── source/         # Original PDF copy
+│   │       ├── assets/         # Relative figure assets (./assets/...)
+│   │       ├── chunks.jsonl    # Search chunks (derived)
+│   │       └── references.jsonl# Structured citations (derived)
+│   ├── audits-stash/           # Visual audit cache preserved on remove for re-ingest reuse
+│   ├── collections/            # User collections (planned)
+│   └── notes/                  # User notes (planned)
+├── registry/papers.db          # SQLite metadata index (derived, rebuildable)
+├── index/fts.db                # SQLite FTS5 full-text index (derived, rebuildable)
+├── graph/                      # Published Graphify knowledge graph (derived, rebuildable)
+├── skills/paperbase/           # Global AI Agent skill (Codex / Claude Code)
+├── docs/                       # Architecture, integration, usage & troubleshooting docs
+└── tests/                      # Unit & integration test suite
 ```
-
-**If you don't want to use knowledge graph features**:
-PaperBase can still be used for paper ingestion, storage, and FTS5 keyword search, but you'll lose:
-- Citation network visualization
-- Semantic similar paper recommendations
-- Domain knowledge graph construction
-
-### Q3: Why use uv instead of pip?
-
-**Advantages of uv:**
-- ⚡ **Faster**: 10-100x dependency resolution speed
-- 🔒 **More reliable**: Lock file mechanism (uv.lock) ensures environment consistency
-- 📦 **Simpler**: Integrated virtual environment management, tool installation
-
-**If you must use pip**:
-```bash
-# Create virtual environment
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-
-# Install dependencies
-pip install -e .
-```
-
-But uv is recommended for the best experience.
 
 ---
 
-## 🧪 Development
+## Documentation
 
-### Run Tests
+| Topic | Link | Overview |
+| :--- | :--- | :--- |
+| **Installation & Runtime** | [docs/installation.md](docs/installation.md) | Full setup, environment variables & Graphify source selection |
+| **Zotero Integration** | [docs/integrations/zotero.md](docs/integrations/zotero.md) | Local mode setup, attachment ingestion & batch imports |
+| **Remote PDF Parsing** | [docs/remote-document-parsing.md](docs/remote-document-parsing.md) | OXR provider chain, failover & explicit remote trigger |
+| **Search Guide** | [docs/usage/search.md](docs/usage/search.md) | FTS5 Boolean queries, filters & search tips |
+| **Graph Update Strategy** | [docs/graph-update-strategy.md](docs/graph-update-strategy.md) | Agent-first graph workflow, scan root & incremental updates |
+| **Graphify Integration** | [docs/guides/graphify-integration-guide.md](docs/guides/graphify-integration-guide.md) | Technical integration details & headless LLM setup |
+| **Storage & Validation** | [docs/architecture/storage-layout.md](docs/architecture/storage-layout.md) · [docs/schemas/validation-rules.md](docs/schemas/validation-rules.md) | Directory contracts, file formats & schema rules |
+| **Troubleshooting** | [Graphify](docs/troubleshooting/graphify-issues.md) · [LLM Config](docs/troubleshooting/llm-config-issues.md) · [Online Fetch](docs/troubleshooting/online-fetch-limitations.md) | Diagnostic sequences & common fixes |
+| **Agent Guidelines** | [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) | Architectural invariants & agent workflow contracts |
+
+---
+
+## FAQ & Troubleshooting
+
+<details>
+<summary><strong>Q1: Can I use PaperBase without Graphify or an LLM API key?</strong></summary>
+
+Yes. Paper ingestion, Canonical Markdown normalization, schema validation, and `SQLite FTS5` full-text search work completely offline without Graphify or any LLM. When using an AI agent with the Graphify skill, the recommended `preflight → /graphify . --update --no-viz → adopt` workflow also requires no local LLM API configuration.
+
+</details>
+
+<details>
+<summary><strong>Q2: Why did online fetching return only metadata/abstract instead of full text?</strong></summary>
+
+Publisher paywalls (IEEE, Elsevier, SAGE, etc.) restrict automated full-text downloads, and PaperBase strictly prohibits automated paywall bypassing (`scihub_enabled: false`). Save authorized PDFs in **Zotero** and ingest via `--zotero-key` or `--file paper.pdf` for complete full-text coverage. See [online fetch limitations](docs/troubleshooting/online-fetch-limitations.md).
+
+</details>
+
+<details>
+<summary><strong>Q3: What if PDF conversion is empty or a paper is stuck in <code>BLOCKED</code> / <code>NEEDS_REVIEW</code>?</strong></summary>
+
+1. Run `uv run paperbase status <paper_id>` and inspect `library/papers/p_<storage_id>/manifest.json`.
+2. For scanned PDFs, try `--pdf-parser remote` (with OXR configured) or preprocess with OCR; for encrypted PDFs, unlock before ingesting.
+3. Once repaired, re-run `paperbase ingest` to resume the pipeline.
+
+</details>
+
+<details>
+<summary><strong>Q4: How do I fix out-of-sync Registry or FTS indexes?</strong></summary>
 
 ```bash
-# Run all tests
+uv run paperbase sync --dry-run
+uv run paperbase sync
+uv run paperbase index
+```
+
+</details>
+
+---
+
+## Development
+
+```bash
+# Run full test suite
 uv run pytest
 
-# Run specific test
-uv run pytest tests/unit/test_identity.py -v
-
-# View coverage
-uv run pytest --cov=paperbase --cov-report=html
-open htmlcov/index.html
-```
-
-### Code Style
-
-```bash
-# Check formatting
+# Lint & auto-fix with Ruff
 uv run ruff check src/
-
-# Auto-fix
 uv run ruff check --fix src/
 ```
 
-## 📜 License
+Contributions via Issues and Pull Requests are welcome—please make sure `pytest` and `ruff check` pass before submitting.
 
-MIT License
+---
 
-## 🔗 Related Links
+## License & Acknowledgments
 
-- [AGENTS.md](AGENTS.md) - Agent work guide (must read)
-- [CLAUDE.md](CLAUDE.md) - Claude-specific guide
-- [Graphify](https://github.com/Graphify-Labs/graphify) - Knowledge graph tool
-- [Zotero MCP](https://github.com/54yyyu/zotero-mcp) - Zotero integration
-- [paper-fetch-skill](https://github.com/Dictation354/paper-fetch-skill) - Online paper fetching
+Released under the [MIT License](LICENSE).
 
-## 🙏 Acknowledgments
-
-This project benefits from the following open-source tools and projects:
-
-### Core Dependencies
-- [markitdown](https://github.com/microsoft/markitdown) - Microsoft's Markdown conversion tool
-- [PyMuPDF](https://pymupdf.readthedocs.io/) - PDF processing library
-- [Pydantic](https://docs.pydantic.dev/) - Data validation and schema management
-
-### External Tool Integration
-- [uv](https://github.com/astral-sh/uv) - Fast Python package manager by Astral
-- [paper-fetch-skill](https://github.com/Dictation354/paper-fetch-skill) - Online paper fetching and conversion
-- [Graphify](https://github.com/Graphify-Labs/graphify) - Knowledge graph construction tool
-- [Zotero](https://www.zotero.org/) - Reference management software
-- [Zotero MCP Server](https://github.com/54yyyu/zotero-mcp) - Zotero MCP integration service
-
-### Development Tools
-- [Ruff](https://github.com/astral-sh/ruff) - Extremely fast Python linter and formatter
-- [pytest](https://docs.pytest.org/) - Python testing framework
+Built with and integrated alongside:
+[uv](https://github.com/astral-sh/uv) · [Pydantic](https://docs.pydantic.dev/) · [PyMuPDF](https://pymupdf.readthedocs.io/) · [markitdown](https://github.com/microsoft/markitdown) · [Graphify](https://github.com/Graphify-Labs/graphify) · [Zotero](https://www.zotero.org/) · [Zotero MCP](https://github.com/54yyyu/zotero-mcp) · [paper-fetch-skill](https://github.com/Dictation354/paper-fetch-skill) · [Ruff](https://github.com/astral-sh/ruff) · [pytest](https://docs.pytest.org/)
 
 ---
 
 <div align="center">
-Made with ❤️ by researchers, for researchers
+
+Made with ❤️ by researchers, for researchers.
+
 </div>
