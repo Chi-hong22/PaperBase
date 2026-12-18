@@ -435,6 +435,11 @@ paperbase-wrapper.ps1 <command> <args>
 - 验证环境依赖
 - 执行 CLI 命令
 
+### 跨工作区调用与全文检索避坑
+
+1. **避免直接假定 `paperbase` 在全局 PATH，并显式指定库根**：在其他项目工作区执行时，若直接运行 `paperbase` 提示未识别，应通过本 Skill 目录下的包装器脚本（`<skill_dir>/paperbase-wrapper.ps1` 或 `paperbase-wrapper.sh`，需设置 `PAPERBASE_LIBRARY` 环境变量或已在 `workspaces.json` 登记目标工作区）或 PaperBase 仓库内虚拟环境可执行文件调用（Windows：`<PAPERBASE_LIBRARY>/.venv/Scripts/paperbase.exe --base-dir <PAPERBASE_LIBRARY> <command>`；Unix/macOS：`<PAPERBASE_LIBRARY>/.venv/bin/paperbase --base-dir <PAPERBASE_LIBRARY> <command>`；未导出 `PAPERBASE_LIBRARY` 时务必在子命令前传 `--base-dir`，避免静默指向当前外部工作区）。
+2. **禁止用默认 `rg` 或其他尊重 `.gitignore` 的代码检索工具直接扫描 `library/papers/`**：PaperBase 仓库的 `.gitignore` 默认排除 `library` 与 `library/papers/p_*.md`（防止私有论文入库）；这类检索工具会**静默返回空结果**，极易误判为“库内无相关文献”。跨工作区查文献时，优先使用 `paperbase search`、`paperbase query topic` / `paperbase query related`；若需批量正则统计 Canonical 全文，用 Python 直接读取 `<PAPERBASE_LIBRARY>/library/papers/p_*.md`（或为 `rg` 显式加 `--no-ignore`）。
+
 ---
 
 ## 辅助脚本
